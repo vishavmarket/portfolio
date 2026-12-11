@@ -17,4 +17,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python scripts/price_test.py
+      - run: pip install -r requirements.txt
+      - run: python scripts/update_prices.py --selftest
