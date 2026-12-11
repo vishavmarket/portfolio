@@ -1,0 +1,30 @@
+name: Update prices
+
+on:
+  schedule:
+    - cron: "37 13 * * 1-5"  # 7:07 PM India time: stock closing prices
+    - cron: "7 18 * * 1-5"   # 11:37 PM India time: mutual fund NAVs
+  workflow_dispatch:          # the Refresh button
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-prices
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python scripts/update_prices.py
+        env:
+          PORTFOLIO_PASSWORD: ${{ secrets.PORTFOLIO_PASSWORD }}
+          GITHUB_TOKEN: ${{ github.token }}
