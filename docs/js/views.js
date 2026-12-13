@@ -1,12 +1,12 @@
 // The tabs. Each view returns HTML; buttons carry data-action names that app.js handles.
 import {
   summarise, groupBy, salePnl, taxByYear, isLongTerm, financialYear, xirr, today, LTCG_EXEMPTION, dayChange,
-  fundState, allSales, brokerStats, sectorStats, sectorsFromHistory, rankDay, nextSipDate, monthsBetween, TIERS, saleFlows,
+  fundState, allSales, brokerStats, platformMoney, rankStrength, chartUrl, sectorStats, sectorsFromHistory, rankDay, nextSipDate, monthsBetween, TIERS, saleFlows,
 } from "./calc.js";
 import {
-  html, raw, Safe, money, price, percent, rate, signed, date, sum, stat, button, bars, select, sortedTable,
+  html, raw, Safe, money, price, percent, rate, signed, date, sum, stat, button, bars, select, sortedTable, chartLink,
 } from "./ui.js";
-import { state, quotes, navs, classOf, historyDays } from "./state.js";
+import { state, quotes, navs, classOf, historyDays, companyName } from "./state.js";
 
 const term = (buyDate) => (isLongTerm(buyDate, today()) ? "Long" : "Short");
 const brokerLabel = (b) => b || "Not set";
@@ -23,6 +23,15 @@ function fundRows() {
 }
 
 // ---- Overview ----
+function recentFlows() {
+  const list = [...(state.ledger.flows || [])].sort((a, b) => b.date.localeCompare(a.date));
+  const rows = platformMoney(state.ledger, quotes(), allSales(state.ledger)).filter((r) => r.flows);
+  return html`${list.length ? html`<p>Net put into your trading accounts: <b>${money(sum(rows, (r) => r.net))}</b> (${money(sum(rows, (r) => r.added))} added, ${money(sum(rows, (r) => r.withdrawn))} taken out).</p>
+      ${list.slice(0, 4).map((f) => html`<div class="split"><span>${date(f.date)} · ${brokerLabel(f.platform)}</span><span>${f.type === "Added" ? "Added" : "Taken out"} ${money(f.amount)}</span></div>`)}`
+    : html`<p class="note">Record the money you put into or take out of each trading account, so returns are worked out on what you really invested.</p>`}
+    <div class="row">${button("Add or withdraw money", "flow", "", "primary")}${button("Details", "tab", "Platforms")}</div>`;
+}
+
 function overview() {
   const q = quotes();
   const stocks = summarise(state.ledger.lots, q);
@@ -47,13 +56,14 @@ function overview() {
       ${stat("Stock XIRR", rate(stocks.xirr), "On current holdings")}
       ${stat("Booked profit", signed(sum(allSales(state.ledger), salePnl)), "All sold trades, before tax")}
     </div>
-    <div class="row">${button("+ Buy a stock", "buy", "", "primary")}${button("Sectors today", "tab", "Sectors", "")}${button("Brokers", "tab", "Brokers", "")}</div>
+    <div class="row">${button("+ Buy a stock", "buy", "", "primary")}${button("Strength (RS)", "tab", "Strength", "")}${button("Sectors today", "tab", "Sectors", "")}${button("Platforms and money", "tab", "Platforms", "")}</div>
     ${Object.keys(state.prices.indices || {}).length ? html`<p class="row">${Object.entries(state.prices.indices).map(([name, i]) => html`<span><b>${name}</b> ${price(i.price)} ${i.prevClose ? signed(i.price / i.prevClose - 1, percent) : ""}</span>`)}</p>` : ""}
     ${alerts.length ? html`<div class="banner"><b>At or below stop loss:</b> ${alerts.map((l) => `${l.symbol} (${price(q[l.symbol].price)} against ${price(l.stopLoss)})`).join(", ")}</div>` : ""}
     ${noPrice.length ? html`<div class="banner"><b>No price yet:</b> ${noPrice.join(", ")}. Press Refresh. If it stays, the symbol may be misspelt (use the NSE symbol).</div>` : ""}
     <div class="two">
       ${bars("Stocks and funds", [["Stocks", stocks.value], ["Mutual funds", funds.value]])}
       ${bars("Stocks by broker", brokers)}
+      <div class="card"><h2>Money added and taken out</h2>${recentFlows()}</div>
       <div class="card"><h2>Today's movers</h2>${sortedTable({ id: "movers", columns: [{ h: "Stock", v: (m) => m.s }, { h: "Change", v: (m) => m.v }], items: shown, start: { col: 1, dir: -1 }, row: (m) => html`<tr><td>${m.s}</td><td>${signed(m.v, percent)}</td></tr>`, empty: "Press Refresh to fetch prices." })}</div>
       <div class="card"><h2>Sectors today</h2>${sectors.length ? html`
         ${sortedTable({ id: "ov-sectors", columns: [{ h: "Sector", v: (g) => g.name }, { h: "Today", v: (g) => g.day }], items: [...sectors.slice(0, 3), ...sectors.slice(-3).filter((g) => !sectors.slice(0, 3).includes(g))], start: { col: 1, dir: -1 }, row: (g) => html`<tr><td>${g.name}</td><td>${signed(g.day)}</td></tr>` })}
@@ -79,7 +89,7 @@ function stocksView() {
     { h: "Return", v: (g) => g.returnPct }, { h: "XIRR", v: (g) => g.xirr }, { h: "52-week high", v: fromHigh }, { h: "Weight", v: (g) => g.value }, { h: "" },
   ];
   const row = (g) => {
-    const main = html`<tr><td><button class="link" data-action="toggle" data-id="${g.symbol}">${state.open.has(g.symbol) ? "▾" : "▸"} ${g.symbol}</button><small>${g.list[0].name}</small></td>
+    const main = html`<tr><td><button class="link" data-action="toggle" data-id="${g.symbol}">${state.open.has(g.symbol) ? "▾" : "▸"} ${g.symbol}</button><small>${g.list[0].name || companyName(g.symbol)} · ${chartLink(chartUrl(g.symbol))}</small></td>
       <td class="wrap">${g.sector}</td><td>${price(g.qty)}</td><td>${price(g.invested / g.qty)}</td><td>${price(g.quote?.price)}</td>
       <td>${move(g) === null ? "—" : signed(move(g), percent)}</td><td>${money(g.value)}</td><td>${signed(g.gain)}</td><td>${signed(g.returnPct, percent)}</td><td>${rate(g.xirr)}</td>
       <td>${price(g.quote?.high52)}<small>${fromHigh(g) === null ? "" : `${percent(fromHigh(g))} from high`}</small></td><td>${percent(g.value / (total.value || 1))}</td>
@@ -113,16 +123,44 @@ function trackedView() {
   return html`<div class="stats">${stat("Invested", money(total.invested))}${stat("Value", money(total.value))}${stat("Gain", signed(total.gain), percent(total.returnPct))}${stat("XIRR", rate(total.xirr))}</div>
     <p class="note">Your tracked picks. These shares are already part of Stocks and are not counted again.</p>
     <div class="card">${sortedTable({ id: "tracked", columns, items: lots, start: { col: 1, dir: -1 }, empty: "Choose “Yes” for “Track this pick” when buying or editing a lot.",
-      row: ({ l, s, now }) => html`<tr class="${l.stopLoss && now <= l.stopLoss ? "alert" : ""}"><td>${l.symbol}</td><td>${date(l.buyDate)}</td><td>${price(l.qty)}</td><td>${price(l.price)}</td><td>${price(now)}</td>
+      row: ({ l, s, now }) => html`<tr class="${l.stopLoss && now <= l.stopLoss ? "alert" : ""}"><td>${l.symbol}<small>${chartLink(chartUrl(l.symbol))}</small></td><td>${date(l.buyDate)}</td><td>${price(l.qty)}</td><td>${price(l.price)}</td><td>${price(now)}</td>
         <td>${signed(s.gain)}</td><td>${signed(s.returnPct, percent)}</td><td>${rate(s.xirr)}</td>
         <td>${price(l.stopLoss)}<small>${l.stopLoss && now ? `${percent(now / l.stopLoss - 1)} above` : ""}</small></td><td>${price(l.target)}<small>${l.target && now ? `${percent(l.target / now - 1)} to go` : ""}</small></td>
         <td class="wrap">${l.strategy}</td><td>${button("Edit", "edit-lot", l.id)}</td></tr>` })}</div>`;
 }
 
+// ---- Platforms: money added and taken out, then profit and XIRR ----
+function moneyCards() {
+  const rows = platformMoney(state.ledger, quotes(), allSales(state.ledger));
+  const has = (r) => r.flows > 0;
+  const or = (r, v) => (has(r) ? v : null);
+  const columns = [
+    { h: "Platform", v: (r) => brokerLabel(r.name) }, { h: "Money added", v: (r) => or(r, r.added) }, { h: "Taken out", v: (r) => or(r, r.withdrawn) }, { h: "Net put in", v: (r) => or(r, r.net) },
+    { h: "Shares at cost", v: (r) => r.heldCost }, { h: "Shares value", v: (r) => r.holdings }, { h: "Cash left", v: (r) => or(r, r.cash) }, { h: "Account value", v: (r) => or(r, r.equity) },
+    { h: "Profit", v: (r) => or(r, r.profit) }, { h: "Return on money added", v: (r) => r.returnPct }, { h: "XIRR", v: (r) => r.xirr },
+  ];
+  const withMoney = rows.filter(has);
+  const foot = withMoney.length > 1 ? html`<tr class="sub"><td><b>All with money recorded</b></td><td>${money(sum(withMoney, (r) => r.added))}</td><td>${money(sum(withMoney, (r) => r.withdrawn))}</td><td>${money(sum(withMoney, (r) => r.net))}</td>
+    <td>${money(sum(withMoney, (r) => r.heldCost))}</td><td>${money(sum(withMoney, (r) => r.holdings))}</td><td>${money(sum(withMoney, (r) => r.cash))}</td><td>${money(sum(withMoney, (r) => r.equity))}</td><td>${signed(sum(withMoney, (r) => r.profit))}</td>
+    <td>${signed(sum(withMoney, (r) => r.added) ? sum(withMoney, (r) => r.profit) / sum(withMoney, (r) => r.added) : null, percent)}</td><td></td></tr>` : "";
+  const flows = (state.ledger.flows || []).slice();
+  const flowCols = [{ h: "Date", v: (f) => f.date }, { h: "Platform", v: (f) => brokerLabel(f.platform) }, { h: "What", v: (f) => f.type }, { h: "Amount", v: (f) => f.amount }, { h: "Note", v: (f) => f.note }, { h: "" }];
+  return html`<div class="card"><h2>Money added and taken out</h2>
+      <p class="note">Record each time you put money into a trading account or take it out. Cash left is worked out from that money, your buys and your sales. Brokerage on interest or dividends is not tracked, so it can drift a little.</p>
+      <div class="row">${button("Add or withdraw money", "flow", "", "primary")}</div>
+      ${sortedTable({ id: "money", columns, items: rows, foot, start: { col: 3, dir: -1 }, empty: "No trading accounts yet.",
+        row: (r) => html`<tr><td>${brokerLabel(r.name)}<small>${has(r) ? `${r.flows} entries` : "No money recorded yet"}</small>${r.short ? html`<small class="flag">Buys are ${money(r.short)} more than the money recorded. Add your earlier deposits.</small>` : ""}</td>
+          <td>${has(r) ? money(r.added) : "—"}</td><td>${has(r) ? money(r.withdrawn) : "—"}</td><td>${has(r) ? money(r.net) : "—"}</td><td>${money(r.heldCost)}</td><td>${money(r.holdings)}</td>
+          <td>${has(r) ? money(r.cash) : "—"}</td><td>${has(r) ? money(r.equity) : "—"}</td><td>${has(r) ? signed(r.profit) : "—"}</td><td>${signed(r.returnPct, percent)}</td><td>${rate(r.xirr)}</td></tr>` })}
+      <p class="note">Return on money added is profit divided by everything you added. XIRR also counts when each amount went in or came out.</p></div>
+    ${flows.length ? html`<div class="card"><h2>Entries</h2>${sortedTable({ id: "flows", columns: flowCols, items: flows, start: { col: 0, dir: -1 },
+      row: (f) => html`<tr><td>${date(f.date)}</td><td>${brokerLabel(f.platform)}</td><td>${f.type === "Added" ? "Added" : "Taken out"}</td><td>${money(f.amount)}</td><td class="wrap">${f.note}</td><td>${button("Edit", "flow", f.id)}</td></tr>` })}</div>` : ""}`;
+}
+
 // ---- Brokers ----
 function brokersView() {
   const q = quotes();
-  const sales = allSales(state.ledger);
+  const sales = allSales(state.ledger).filter((s) => !s.fund);
   const stats = brokerStats(state.ledger, q, sales);
   const years = Array.from(new Set(sales.filter((s) => !s.excluded).map((s) => financialYear(s.sellDate)))).sort().reverse();
   const bookedBy = (name, year) => sum(sales.filter((s) => s.broker === name && !s.excluded && financialYear(s.sellDate) === year), salePnl);
@@ -141,6 +179,7 @@ function brokersView() {
   const matrix = [{ h: "Broker", v: (b) => brokerLabel(b.name) }, ...years.map((y) => ({ h: `FY ${y}`, v: (b) => bookedBy(b.name, y) })), { h: "All years", v: (b) => b.booked }];
   const platforms = Array.from(groupBy(fundRows(), (r) => r.f.platform || ""), ([name, list]) => ({ name, n: list.length, invested: sum(list, (r) => r.st.invested), value: sum(list, (r) => r.st.value), day: sum(list, (r) => r.st.day) }));
   return html`
+    ${moneyCards()}
     <p class="note">“Held” covers shares you still own. “Booked” covers shares you sold (mutual fund redemptions are included once you add transactions). “Overall XIRR” combines both. Rates from holding periods under a year can look extreme.</p>
     <div class="card"><h2>Stocks by broker</h2>${sortedTable({ id: "brokers", columns, items: stats, foot, start: { col: 8, dir: -1 },
       row: (b) => html`<tr><td>${brokerLabel(b.name)}<small>${b.lots} lots · ${b.trades} sold trades</small></td><td>${money(b.invested)}</td><td>${money(b.value)}</td><td>${signed(b.gain)}</td><td>${signed(b.returnPct, percent)}</td><td>${rate(b.xirr)}</td>
@@ -151,6 +190,41 @@ function brokersView() {
       columns: [{ h: "Platform", v: (p) => brokerLabel(p.name) }, { h: "Funds", v: (p) => p.n }, { h: "Invested", v: (p) => p.invested }, { h: "Value", v: (p) => p.value }, { h: "Gain", v: (p) => p.value - p.invested }, { h: "Return", v: (p) => (p.invested ? p.value / p.invested - 1 : null) }, { h: "Today", v: (p) => p.day }],
       row: (p) => html`<tr><td>${brokerLabel(p.name)}</td><td>${p.n}</td><td>${money(p.invested)}</td><td>${money(p.value)}</td><td>${signed(p.value - p.invested)}</td><td>${signed(p.invested ? p.value / p.invested - 1 : null, percent)}</td><td>${signed(p.day)}</td></tr>` })}
       <p class="note">Fund XIRR per platform appears once fund transactions are added.</p></div>`;
+}
+
+// ---- Strength: how each stock is doing against the Nifty ----
+function strengthView() {
+  const data = state.strength.stocks || {};
+  const q = quotes();
+  const groups = Array.from(groupBy(state.ledger.lots, (l) => l.symbol), ([symbol, list]) => ({ symbol, m: data[symbol], sector: classOf(symbol).sector, ...summarise(list, q) }));
+  const { rank, count } = rankStrength(Object.fromEntries(groups.filter((g) => g.m).map((g) => [g.symbol, g.m])));
+  const have = groups.filter((g) => g.m);
+  const idx = state.strength.index || {};
+  const above = (price, avg) => (price && avg ? price / avg - 1 : null);
+  const cell = (v) => (v === null || v === undefined ? "—" : signed(v, percent));
+  const columns = [
+    { h: "Stock", v: (g) => g.symbol }, { h: "Sector", v: (g) => g.sector }, { h: "Price", v: (g) => g.m?.price ?? null },
+    { h: "1M", v: (g) => g.m?.r1m ?? null }, { h: "3M", v: (g) => g.m?.r3m ?? null }, { h: "6M", v: (g) => g.m?.r6m ?? null }, { h: "12M", v: (g) => g.m?.r12m ?? null },
+    { h: "RS 3M", v: (g) => g.m?.rs3 ?? null }, { h: "RS 6M", v: (g) => g.m?.rs6 ?? null }, { h: "RS 12M", v: (g) => g.m?.rs12 ?? null },
+    { h: "RS rank", v: (g) => rank.get(g.symbol) ?? null }, { h: "RS line", v: (g) => g.m?.rsLine ?? null },
+    { h: "From 52W high", v: (g) => g.m?.from52 ?? null }, { h: "Vs 50-day", v: (g) => above(g.m?.price, g.m?.dma50) }, { h: "Vs 200-day", v: (g) => above(g.m?.price, g.m?.dma200) }, { h: "Value", v: (g) => g.value },
+  ];
+  const row = (g) => html`<tr><td>${g.symbol}<small>${chartLink(chartUrl(g.symbol))}</small></td><td class="wrap">${g.sector}</td><td>${price(g.m?.price)}</td>
+    <td>${cell(g.m?.r1m)}</td><td>${cell(g.m?.r3m)}</td><td>${cell(g.m?.r6m)}</td><td>${cell(g.m?.r12m)}</td><td>${cell(g.m?.rs3)}</td><td>${cell(g.m?.rs6)}</td><td>${cell(g.m?.rs12)}</td>
+    <td>${rank.has(g.symbol) ? `${rank.get(g.symbol)} of ${count}` : "—"}</td><td>${g.m?.rsLine || "—"}</td><td>${cell(g.m?.from52)}</td><td>${cell(above(g.m?.price, g.m?.dma50))}</td><td>${cell(above(g.m?.price, g.m?.dma200))}</td><td>${money(g.value)}</td></tr>`;
+  const best = Array.from(rank).sort((a, b) => a[1] - b[1]).slice(0, 3).map(([s]) => s);
+  const worst = Array.from(rank).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([s]) => s);
+  return html`${have.length ? "" : html`<div class="banner">No strength figures yet. Press Refresh: the robot calculates them from daily closing prices and they appear after its run.</div>`}
+    <div class="stats">
+      ${stat("Beating Nifty (3 months)", `${have.filter((g) => g.m.rs3 > 0).length} of ${have.filter((g) => g.m.rs3 !== null).length}`, idx.r3m === undefined ? "" : `Nifty 50: ${percent(idx.r3m)} over 3 months`)}
+      ${stat("Above 200-day average", `${have.filter((g) => g.m.dma200 && g.m.price > g.m.dma200).length} of ${have.filter((g) => g.m.dma200).length}`)}
+      ${stat("Within 10% of 52-week high", `${have.filter((g) => g.m.from52 !== null && g.m.from52 >= -0.1).length} of ${have.length}`)}
+      ${stat("Strongest", best.join(", ") || "—", "Best RS score in your stocks")}
+      ${stat("Weakest", worst.join(", ") || "—", "Lowest RS score in your stocks")}
+    </div>
+    <div class="card"><h2>Relative strength of your stocks</h2>
+      <p class="note">${state.strength.asOf ? `Closing prices to ${date(state.strength.asOf)}. ` : ""}“RS 3M” is how much the stock beat the Nifty 50 over 3 months (positive means it did better). RS score blends 3, 6, 9 and 12 months, the recent months counting more, and RS rank orders only the stocks you hold. “RS line” is the stock divided by the Nifty: High means it is near its 1-year best, Rising means above its 50-day average. This is my own calculation, not a published RS rating, and stocks listed less than 6 months have no score.</p>
+      ${sortedTable({ id: "strength", columns, items: groups, row, start: { col: 10, dir: 1 } })}</div>`;
 }
 
 // ---- Sectors ----
@@ -186,7 +260,7 @@ function sectorsView() {
       <td>${money(g.value)}</td><td>${percent(g.value / totalValue)}</td><td>${signed(g.day)}</td><td>${totalDay ? signed(g.day / Math.abs(totalDay), percent) : "—"}</td>
       <td>${g.value - g.day > 0 ? signed(g.day / (g.value - g.day), percent) : "—"}</td><td>${signed(g.gain)}</td></tr>`;
     if (!state.open.has(key)) return main;
-    const inner = g.stocks.slice().sort((a, b) => b.day - a.day).map((s) => html`<tr class="sub"><td></td><td class="wrap">${s.symbol}${g.name === "Unclassified" ? html` ${button("Set sector", "classify", s.symbol)}` : ""}</td><td></td><td></td><td></td><td>${signed(s.day)}</td><td></td><td></td><td></td></tr>`);
+    const inner = g.stocks.slice().sort((a, b) => b.day - a.day).map((s) => html`<tr class="sub"><td></td><td class="wrap">${s.symbol}${chartLink(chartUrl(s.symbol))}${g.name === "Unclassified" ? html` ${button("Set sector", "classify", s.symbol)}` : ""}</td><td></td><td></td><td></td><td>${signed(s.day)}</td><td></td><td></td><td></td></tr>`);
     return [main, ...inner];
   };
   // best and worst sector of each recorded day
@@ -201,11 +275,11 @@ function sectorsView() {
   };
   const fundsDay = sum(fundRows(), (r) => r.st.day);
   return html`<div class="row">${tierPicker()}${select("period", state.period, periods)}<span class="note">${caption}</span></div>
-    ${unclassified.length ? html`<div class="banner">${unclassified.length} stocks have no sector yet. The price robot fills these in on its next run (press Refresh), or set them yourself from the “Unclassified” row.</div>` : ""}
+    ${unclassified.length ? html`<div class="banner">${unclassified.length} of your stocks are not in your classification file${state.classes.file ? html` (${state.classes.file}, ${Object.keys(state.classes.stocks).length} stocks)` : html` (no file found)`}: ${unclassified.slice(0, 12).join(", ")}${unclassified.length > 12 ? "…" : ""}. Add them to the file (see the Help tab) or use “Set sector” on the Unclassified row.</div>` : ""}
     <div class="stats">${stat("Portfolio move", signed(totalDay), "Stocks only")}${stat("Biggest contributor", ranked[0] ? html`${ranked[0].name}` : "—", ranked[0] ? signed(ranked[0].day) : "")}${stat("Biggest drag", ranked.at(-1) && ranked.at(-1).day < 0 ? html`${ranked.at(-1).name}` : "—", ranked.at(-1) && ranked.at(-1).day < 0 ? signed(ranked.at(-1).day) : "")}${stat("Mutual funds today", signed(fundsDay), "Not part of sectors")}</div>
     <div class="two">${bars(`Where the money is (${tierLabel().toLowerCase()})`, live.map((g) => [g.name, g.value]))}
       <div class="card"><h2>Ranking</h2>${sortedTable({ id: `sectors-${state.tier}`, columns, items: groups, row, start: { col: 5, dir: -1 }, empty: "No data yet." })}</div></div>
-    <div class="card"><h2>Day by day</h2><p class="note">Recorded each evening by the price robot, starting from its first run after this update. Click a date for the full ranking of that day.</p>
+    <div class="card"><h2>Day by day</h2><p class="note">Recorded each evening by the price robot. Sectors always come from your classification file, so changing the file also changes the past days. Click a date for the full ranking of that day.</p>
       ${sortedTable({ id: `days-${state.tier}`, columns: dayCols, items: dayRows, row: dayRow, start: { col: 0, dir: -1 }, empty: "Nothing recorded yet. The first day appears after the next price update." })}</div>`;
 }
 
@@ -298,12 +372,15 @@ function helpView() {
       "Open it from the icon. Enter your password. To buy, sell or refresh from the phone, open Settings and paste your GitHub token once; viewing works without it.",
     ])}
     ${step("Install it on a computer", ["Open the website in Chrome or Edge.", "Click the small install icon at the right end of the address bar (or the three dots, then “Install Portfolio”).", "Confirm. It opens in its own window and can be pinned to the taskbar."])}
-    ${step("Record a share you bought", ["Press “+ Buy a stock”.", "Fill the NSE symbol, date, quantity, price and broker. Put all charges in “Total buy charges”.", "Add a stop loss, target and a note if you wish. Choose “Yes” to track it as a pick.", "Press Add, then Refresh to get its price and sector."])}
+    ${step("Record a share you bought", ["Press “+ Buy a stock”.", "Fill the NSE symbol, date, quantity, price and broker. Put all charges in “Total buy charges”.", "Add a stop loss, target and a note if you wish. Choose “Yes” to track it as a pick.", "Press Add, then Refresh to get its price."])}
+    ${step("Record money you added or took out", ["Open the Platforms tab and press “Add or withdraw money” (also on the Portfolio tab).", "Choose the date, the trading account (for example Dhan), whether you added or took out money, and the amount.", "The Platforms tab then shows cash left, account value, profit, return on money added and XIRR for each account. If it says buys are more than the money recorded, add your earlier deposits too."])}
+    ${step("Show sectors from your own file", ["Prepare a file called classification.csv (or classification.xlsx) with columns Symbol, Macro, Sector, Industry, Basic Industry. Company name and Market cap columns are optional.", "On github.com open your portfolio repository, click the folder “docs”, then “Add file”, “Upload files”.", "Drag your file in (keep the name classification.csv) and press “Commit changes”.", "Wait 2 or 3 minutes, then reload this page. Changes to the file also update the past days in the Sectors ranking."])}
+    ${step("Open a chart", ["On the Stocks, Tracked, Strength or Sectors tab, press “Chart ↗” under a stock name.", "TradingView opens in a new tab with that share."])}
     ${step("Record a share you sold", ["Open the Stocks tab and press “Sell” on that stock.", "Choose the broker, quantity, sell price and date.", "The oldest purchases are sold first and move to the Sold tab with profit, XIRR and tax."])}
     ${step("Add your mutual fund history", ["Request a detailed statement (see the guide you were sent) and save it.", "On the Mutual Funds tab press “Import transactions”, then “Download template” if you want to type them yourself.", "Choose the finished file. The page shows what it understood; press Add to save.", "Every fund with transactions then shows exact units, XIRR and tax."])}
     ${step("If something looks wrong", ["Wrong figures after a refresh: press Refresh again in a minute.", "“No price yet”: check the stock symbol is the NSE symbol.", "Forgot the password: it cannot be recovered. Start again from your sheet.", "Lost your phone: delete the token at github.com, Settings, Developer settings."])}
   </div>`;
 }
 
-export const views = { Overview: overview, Stocks: stocksView, Tracked: trackedView, Brokers: brokersView, Sectors: sectorsView, "Mutual Funds": fundsView, Sold: soldView, Tax: taxView, Help: helpView };
+export const views = { Stocks: stocksView, Portfolio: overview, Strength: strengthView, Sectors: sectorsView, Platforms: brokersView, "Mutual Funds": fundsView, Tracked: trackedView, Sold: soldView, Tax: taxView, Help: helpView };
 export { brokerNames };

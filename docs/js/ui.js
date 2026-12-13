@@ -37,6 +37,8 @@ export const hooks = { render() {} };
 // ---- small pieces ----
 export const stat = (label, value, note = "") => html`<div class="card"><small>${label}</small><b>${value}</b><small>${note}</small></div>`;
 export const button = (label, action, id = "", extra = "small") => html`<button class="${extra}" data-action="${action}" data-id="${id}">${label}</button>`;
+// Opens the share on TradingView in a new tab.
+export const chartLink = (url) => html`<a class="chart" href="${url}" target="_blank" rel="noopener noreferrer" title="Open the TradingView chart">Chart ↗</a>`;
 export const bars = (title, entries) => {
   const total = sum(entries, (e) => Math.max(0, e[1])) || 1;
   return html`<div class="card"><h2>${title}</h2>${entries.slice().sort((a, b) => b[1] - a[1]).map(([name, v]) => html`

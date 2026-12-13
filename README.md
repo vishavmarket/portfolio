@@ -26,13 +26,13 @@ The website is in `docs/`. Holdings and prices are stored encrypted on the `data
 
 ## Features added later
 
-- Every table heading sorts when clicked (click again to reverse).
-- **Brokers** tab: profit, booked profit and XIRR per broker.
-- **Sectors** tab: four-tier classification (Macro, Sector, Industry, Basic industry) taken from Screener.in by the robot,
-  with a ranking of today and of every recorded day. History starts with the first robot run after this update.
+- Tabs: Stocks (all your shares combined), Portfolio (shares and funds together), Strength, Sectors, Platforms, Mutual Funds, Tracked, Sold, Tax, Help.
+- Every table heading sorts when clicked (click again to reverse). Every share has a TradingView chart link.
+- **Platforms** tab: record money added to or taken out of each trading account. It then shows cash left, account value, profit, return on money added and XIRR per account, plus booked profit by year.
+- **Strength** tab: the robot calculates each share's return and relative strength against the Nifty 50 from daily closing prices (`strength.enc` on the `data` branch).
+- **Sectors** tab: sectors come from a file you keep in the repository, `docs/classification.csv` (or `.xlsx`) with columns Symbol, Macro, Sector, Industry, Basic Industry. It contains public market information only, never your holdings.
 - **Mutual Funds** tab: summary, SIP calendar, categories, transactions, statement import (CSV or xlsx), redemptions with tax.
 - **Buy a stock** form with broker, strategy, stop loss, target and notes. Installable as an app (see the Help tab).
-- The robot also writes `classes.enc` and `history.enc` to the `data` branch.
 
 ## Safety
 

@@ -6,11 +6,9 @@ amounts or error messages that could contain a URL.
 import base64
 import csv
 import datetime as dt
-import html as htmllib
 import io
 import json
 import os
-import re
 import sys
 import time
 import urllib.error
@@ -196,59 +194,100 @@ def collect(symbols, codes, previous):
             "quotes": quotes, "navs": navs, "indices": indices}, quote_failures, nav_failures
 
 
-# ---- sectors (Screener.in lists NSE's four-tier classification) ----
-SCREENER = "https://www.screener.in"
-MARKET_LINK = re.compile(r'<a[^>]*href="(/market/[^"]*)"[^>]*title="([^"]*)"[^>]*>([^<]*)</a>')
-ANY_MARKET_LINK = re.compile(r'<a[^>]*href="(/market/[^"]*)"[^>]*>([^<]*)</a>')
-clean = lambda text: re.sub(r"\s+", " ", htmllib.unescape(text)).strip()
+# ---- relative strength against the Nifty 50, worked out from daily closing prices ----
+WINDOWS = {"r1m": 21, "r3m": 63, "r6m": 126, "r9m": 189, "r12m": 252}
 
 
-def classify(symbol, names):
-    """Macro sector, sector, industry and basic industry of one company, or None."""
-    page = get(f"{SCREENER}/company/{urllib.parse.quote(symbol)}/").decode("utf-8", "replace")
-    links = [(h, t, clean(n)) for h, t, n in MARKET_LINK.findall(page)]
-    industry = next((l for l in links if l[1] == "Broad Industry"), None)
-    basic = next((l for l in links if l[1] == "Industry"), None)
-    if not industry:
+def history_closes(ticker):
+    """Daily closes, oldest first, as a list of (date, close)."""
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}?range=2y&interval=1d"
+    result = json.loads(get(url))["chart"]["result"][0]
+    day_of = lambda stamp: dt.datetime.fromtimestamp(stamp, IST).date().isoformat()
+    closes = result["indicators"]["quote"][0].get("close", [])
+    series = {}
+    for stamp, close in zip(result.get("timestamp", []), closes):
+        if close:
+            series[day_of(stamp)] = float(close)
+    return sorted(series.items())
+
+
+def level_on(series, day):
+    """The last close on or before a day (series sorted oldest first)."""
+    found = None
+    for d, close in series:
+        if d > day:
+            break
+        found = close
+    return found
+
+
+def strength_of(series, nifty):
+    """Returns, outperformance against the Nifty and trend figures for one stock, or None."""
+    if len(series) < 64 or len(nifty) < 64:
         return None
-    macro_code, sector_code = industry[0].strip("/").split("/")[1:3]
-    if macro_code not in names or sector_code not in names:
-        category = get(SCREENER + industry[0]).decode("utf-8", "replace")
-        for href, text in ANY_MARKET_LINK.findall(category):
-            if href == f"/market/{macro_code}/":
-                names[macro_code] = clean(text)
-            elif href == f"/market/{macro_code}/{sector_code}/":
-                names[sector_code] = clean(text)
-        time.sleep(1.5)
-    heading = re.search(r"<h1[^>]*>(.*?)</h1>", page, re.S)
-    return {"macro": names.get(macro_code, "Unclassified"), "sector": names.get(sector_code, "Unclassified"),
-            "industry": industry[2], "basic": basic[2] if basic else industry[2], "name": clean(re.sub("<[^>]+>", "", heading.group(1))) if heading else symbol}
+    price = series[-1][1]
+    out = {"price": round(price, 2), "date": series[-1][0]}
+    nifty_now = nifty[-1][1]
+    relative = {}
+    for key, n in WINDOWS.items():
+        if len(series) > n:
+            then_day, then = series[-1 - n]
+            base = level_on(nifty, then_day)
+            out[key] = round(price / then - 1, 4)
+            relative[key] = ((1 + out[key]) / (nifty_now / base) - 1) if base else None
+        else:
+            out[key] = None
+            relative[key] = None
+    for key, name in (("r3m", "rs3"), ("r6m", "rs6"), ("r12m", "rs12")):
+        out[name] = round(relative[key], 4) if relative[key] is not None else None
+    # Score: recent months count more. Needs at least six months of history.
+    weights = {"r3m": 0.4, "r6m": 0.2, "r9m": 0.2, "r12m": 0.2}
+    usable = {k: w for k, w in weights.items() if relative.get(k) is not None}
+    out["score"] = round(sum(relative[k] * w for k, w in usable.items()) / sum(usable.values()), 4) if "r6m" in usable else None
+    closes = [c for _, c in series]
+    year = closes[-252:]
+    out["high52"] = round(max(year), 2)
+    out["from52"] = round(price / max(year) - 1, 4)
+    out["dma50"] = round(sum(closes[-50:]) / len(closes[-50:]), 2) if len(closes) >= 50 else None
+    out["dma200"] = round(sum(closes[-200:]) / 200, 2) if len(closes) >= 200 else None
+    ratios = [c / level_on(nifty, d) for d, c in series[-252:] if level_on(nifty, d)]
+    out["rsLine"] = None
+    if len(ratios) >= 50:
+        if ratios[-1] >= 0.97 * max(ratios):
+            out["rsLine"] = "High"
+        elif ratios[-1] > sum(ratios[-50:]) / 50:
+            out["rsLine"] = "Rising"
+        else:
+            out["rsLine"] = "Falling"
+    return out
 
 
-def ensure_classes(symbols, classes, limit=60):
-    """Looks up companies we have not classified yet. Politely slow, and gives up for the day if blocked."""
-    classes.setdefault("names", {})
-    classes.setdefault("stocks", {})
-    classes.setdefault("tried", {})
-    today = dt.datetime.now(IST).date()
-    wanted = [s for s in symbols if s not in classes["stocks"]
-              and (today - dt.date.fromisoformat(classes["tried"].get(s, "2000-01-01"))).days >= 3][:limit]
-    fresh = 0
-    for symbol in wanted:
+def collect_strength(symbols, previous):
+    """Strength figures for every symbol. A stock that fails keeps its last figures."""
+    result = {"stocks": dict(previous.get("stocks", {}))}
+    try:
+        nifty = history_closes("^NSEI")
+    except Exception:
+        return previous, 0, len(symbols)
+    now = {}
+    for key, n in WINDOWS.items():
+        if key in ("r1m", "r3m", "r6m", "r12m") and len(nifty) > n:
+            now[key] = round(nifty[-1][1] / nifty[-1 - n][1] - 1, 4)
+    result["index"] = now
+    result["asOf"] = nifty[-1][0]
+    done = failed = 0
+    for symbol in symbols:
         try:
-            found = classify(symbol, classes["names"])
-        except urllib.error.HTTPError as error:
-            if error.code in (403, 429):
-                break
-            found = None
+            found = strength_of(history_closes(symbol + ".NS"), nifty)
         except Exception:
             found = None
-        classes["tried"][symbol] = today.isoformat()
         if found:
-            classes["stocks"][symbol] = found
-            fresh += 1
-        time.sleep(1.5)
-    return fresh, len(wanted)
+            result["stocks"][symbol] = found
+            done += 1
+        else:
+            failed += 1
+        time.sleep(0.3)
+    return result, done, failed
 
 
 # ---- daily history for the sector ranking ----
@@ -288,11 +327,10 @@ def selftest():
     """Check the real sources with sample symbols; touches no portfolio data."""
     prices, quote_failures, nav_failures = collect(["TCS", "WIPRO", "GOLDBEES"], ["122639"], {})
     print(json.dumps(prices, indent=1))
-    classes = {}
-    fresh, asked = ensure_classes(["TCS", "CUPID", "M&M"], classes)
-    print(f"Sectors: {fresh} of {asked}")
-    print(json.dumps(classes["stocks"], indent=1))
-    ok = not quote_failures and not nav_failures and len(prices["indices"]) == 2 and fresh == asked
+    strength, done, failed = collect_strength(["TCS", "WIPRO"], {})
+    print(f"Strength: {done} of {done + failed}")
+    print(json.dumps({"index": strength.get("index"), "stocks": strength["stocks"]}, indent=1))
+    ok = not quote_failures and not nav_failures and len(prices["indices"]) == 2 and done == 2 and strength["stocks"]["TCS"]["score"] is not None
     sys.exit(0 if ok else 1)
 
 
@@ -321,7 +359,7 @@ def main():
             return empty, sha
 
     previous, prices_sha = load("prices.enc", {})
-    classes, classes_sha = load("classes.enc", {})
+    strength_old, strength_sha = load("strength.enc", {})
     history, history_sha = load("history.enc", {})
     symbols = sorted({lot["symbol"] for lot in ledger["lots"]})
     codes = sorted({str(f["schemeCode"]) for f in ledger["funds"] if f.get("schemeCode")})
@@ -329,11 +367,13 @@ def main():
     if symbols and quote_failures == len(symbols):
         sys.exit("No stock price source answered; the old prices were kept.")
     write_file("prices.enc", encrypt(prices, password), prices_sha)
-    fresh, asked = ensure_classes(symbols, classes)
-    known = sum(1 for s in symbols if s in classes["stocks"])
-    print(f"Sectors: {known} of {len(symbols)} known ({fresh} new of {asked} asked)")
-    if asked:
-        write_file("classes.enc", encrypt(classes, password), classes_sha)
+    try:
+        strength, done, failed = collect_strength(symbols, strength_old)
+        print(f"Strength: {done} of {done + failed} updated")
+        if done:
+            write_file("strength.enc", encrypt(strength, password), strength_sha)
+    except Exception as error:
+        print(f"Strength skipped: {type(error).__name__}")
     day, counted = add_snapshot(history, ledger, prices)
     write_file("history.enc", encrypt(history, password), history_sha)
     print(f"History: {len(history['days'])} days saved ({counted} stocks counted)")

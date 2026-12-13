@@ -9,6 +9,7 @@ import {
 import { html, raw, paint, money, price, date, sum, toast, askForm, hooks, dialog, sortBy, button, signed } from "./ui.js";
 import { state, quotes, navs, classOf, companyName } from "./state.js";
 import { views, brokerNames } from "./views.js";
+import { loadClassification } from "./classes.js";
 
 const TOKEN_KEY = "portfolio-token";
 const app = document.querySelector("#app");
@@ -214,12 +215,32 @@ const actions = {
     { remove: () => change((l) => { l.sales = l.sales.filter((x) => x.id !== id); }) });
   },
 
+  // Money put into or taken out of a trading account.
+  flow: (id) => {
+    const old = id ? state.ledger.flows.find((f) => f.id === id) : null;
+    askForm(old ? "Edit money entry" : "Add or withdraw money", [
+      dateField("date", "Date", old?.date), { name: "platform", label: "Trading account", value: old?.platform ?? "", suggest: brokerNames().filter(Boolean), hint: "For example Dhan. Use the same name as the broker on your shares." },
+      { name: "type", label: "What happened", options: [{ value: "Added", label: "I added money" }, { value: "Withdrawn", label: "I took money out" }], value: old?.type || "Added" },
+      numberField("amount", "Amount in rupees", old?.amount ?? ""), { name: "note", label: "Note", value: old?.note || "", optional: true },
+    ], async (v) => {
+      notFuture(v.date, "Date");
+      if (!v.platform) throw new Error("Enter the trading account.");
+      const known = brokerNames().find((b) => b && b.toLowerCase() === v.platform.toLowerCase());
+      const entry = { date: v.date, platform: known || v.platform, type: v.type, amount: positive(v.amount, "Amount"), note: v.note };
+      await change((l) => {
+        l.flows ||= [];
+        if (old) Object.assign(l.flows.find((f) => f.id === id), entry); else l.flows.push({ id: newId(), ...entry });
+      });
+      toast("Saved.");
+    }, old ? { remove: () => change((l) => { l.flows = l.flows.filter((f) => f.id !== id); }) } : {});
+  },
+
   classify: (symbol) => {
     const c = classOf(symbol);
     askForm(`Sector of ${symbol}`, [
       { name: "macro", label: "Macro sector", value: c.macro === "Unclassified" ? "" : c.macro }, { name: "sector", label: "Sector", value: c.sector === "Unclassified" ? "" : c.sector },
       { name: "industry", label: "Industry", value: c.industry === "Unclassified" ? "" : c.industry }, { name: "basic", label: "Basic industry", value: c.basic === "Unclassified" ? "" : c.basic },
-    ], (v) => change((l) => { l.classOverrides[symbol] = v; }), { intro: "Your entry is used instead of what the robot finds." });
+    ], (v) => change((l) => { l.classOverrides[symbol] = v; }), { intro: "Your entry is used instead of what is in your classification file." });
   },
 
   "add-fund": () => askForm("Add mutual fund", [
@@ -402,7 +423,10 @@ async function keepToken(token) {
 }
 
 async function loadData() {
-  for (const [file, key] of [["prices.enc", "prices"], ["classes.enc", "classes"], ["history.enc", "history"]]) {
+  // Sectors come from the file kept in the repository, not from the robot.
+  const list = await loadClassification().catch(() => null);
+  state.classes = list ? { stocks: list.stocks, file: list.file } : {};
+  for (const [file, key] of [["prices.enc", "prices"], ["strength.enc", "strength"], ["history.enc", "history"]]) {
     const found = await gh.readFile(file).catch(() => null);
     if (!found) continue;
     try { state[key] = await decryptJSON(found.text, state.password); } catch { /* written with another password */ }
@@ -479,8 +503,9 @@ function review(ledger, replacing, password, token) {
       if (token) await keepToken(token);
       if (gh.hasToken()) state.sha = await gh.writeFile("ledger.enc", await encryptJSON(ledger, password), state.sha);
       else state.unsaved = true;
+      if (replacing) { ledger.flows = state.ledger.flows || []; ledger.classOverrides = state.ledger.classOverrides || {}; }
       state.ledger = ledger;
-      state.tab = "Overview";
+      state.tab = "Stocks";
       render();
       if (gh.hasToken()) toast("Saved. Next: add the PORTFOLIO_PASSWORD secret in GitHub, then press Refresh.");
     } catch (problem) {

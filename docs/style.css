@@ -57,3 +57,6 @@ dialog:has(.wide) { width: min(740px, 94vw); }
 ol { padding-left: 20px; margin: 0; }
 li { margin: 6px 0; }
 td small, th small { white-space: normal; }
+
+a.chart{font-size:.75rem;white-space:nowrap}
+.flag{color:var(--down,#b42318)}

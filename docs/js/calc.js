@@ -260,7 +260,8 @@ export const monthsBetween = (from, to = today()) =>
 export const saleFlows = (sales) => sales.flatMap((s) => [
   { date: s.buyDate, amount: -s.buyPrice * s.qty }, { date: s.sellDate, amount: s.sellPrice * s.qty }]);
 
-export function brokerStats(ledger, quotes, sales) {
+export function brokerStats(ledger, quotes, allSold) {
+  const sales = allSold.filter((s) => !s.fund);
   const names = new Set([...ledger.lots.map((l) => l.broker), ...sales.map((s) => s.broker)]);
   return Array.from(names, (name) => {
     const lots = ledger.lots.filter((l) => l.broker === name);
@@ -325,4 +326,44 @@ export function rankDay(entry, classOf, tier) {
     groups.set(name, g);
   }
   return Array.from(groups.values()).sort((a, b) => b.day - a.day);
+}
+
+// ---- money added to and taken out of each trading account ----
+// Cash left in the account is worked out from the money you added, the shares bought and the shares sold.
+export function platformMoney(ledger, quotes, allSold) {
+  const flows = ledger.flows || [];
+  const sold = allSold.filter((s) => !s.fund && !s.excluded);
+  const names = new Set([...ledger.lots.map((l) => l.broker), ...sold.map((s) => s.broker), ...flows.map((f) => f.platform)]);
+  return Array.from(names, (name) => {
+    const mine = flows.filter((f) => f.platform === name);
+    const lots = ledger.lots.filter((l) => l.broker === name);
+    const trades = sold.filter((s) => s.broker === name);
+    const added = sum(mine.filter((f) => f.type === "Added"), (f) => f.amount);
+    const withdrawn = sum(mine.filter((f) => f.type === "Withdrawn"), (f) => f.amount);
+    const heldCost = sum(lots, (l) => l.qty * l.price);
+    const holdings = sum(lots, (l) => l.qty * (quotes[l.symbol] ? quotes[l.symbol].price : l.price));
+    const bought = heldCost + sum(trades, (s) => s.qty * s.buyPrice);
+    const proceeds = sum(trades, (s) => s.qty * s.sellPrice);
+    const cash = added - withdrawn - bought + proceeds;
+    const equity = holdings + cash;
+    const profit = holdings - heldCost + sum(trades, salePnl);
+    const short = added > 0 && cash < -1 ? -cash : 0;
+    const flowsList = [...mine.map((f) => ({ date: f.date, amount: f.type === "Added" ? -f.amount : f.amount })), { date: today(), amount: equity }];
+    return {
+      name, flows: mine.length, added, withdrawn, net: added - withdrawn, heldCost, holdings, cash, equity, profit,
+      // buys larger than the money recorded as added: the money list is incomplete, so no return is shown
+      short,
+      returnPct: added > 0 && !short ? profit / added : null,
+      xirr: added > 0 && !short && equity > 0 ? xirr(flowsList) : null,
+    };
+  });
+}
+
+// ---- TradingView ----
+export const chartUrl = (symbol) => `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(`NSE:${symbol.replace(/[^A-Za-z0-9]/g, "_")}`)}`;
+
+// Ranks stocks by their strength score (best first). Stocks without a score are left out.
+export function rankStrength(stocks) {
+  const scored = Object.entries(stocks).filter(([, m]) => m.score !== null && m.score !== undefined).sort((a, b) => b[1].score - a[1].score);
+  return { rank: new Map(scored.map(([symbol], i) => [symbol, i + 1])), count: scored.length };
 }

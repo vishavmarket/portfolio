@@ -96,13 +96,14 @@ export function buildLedger(sheets) {
   return {
     sheetTotals: { invested: num(top.H), value: num(top.I) },
     version: 2, importedOn: today(), lots, sales, funds: Array.from(funds.values()),
-    seedQuotes: quotes, importNotes: { unmatched, dateDiffers }, settings: { slabRate: 30 }, classOverrides: {},
+    seedQuotes: quotes, importNotes: { unmatched, dateDiffers }, settings: { slabRate: 30 }, classOverrides: {}, flows: [],
   };
 }
 
 // Brings ledgers saved by an older version up to date without changing any figures.
 export function migrate(ledger) {
   ledger.classOverrides ||= {};
+  ledger.flows ||= [];
   ledger.settings ||= { slabRate: 30 };
   const spelling = new Map(ledger.lots.map((l) => [l.broker.toLowerCase(), l.broker]));
   for (const sale of ledger.sales) sale.broker = spelling.get(sale.broker.toLowerCase()) ?? sale.broker;
