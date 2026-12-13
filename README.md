@@ -24,6 +24,16 @@ The website is in `docs/`. Holdings and prices are stored encrypted on the `data
   GitHub may start these late.
 - Buy, Sell, Split / bonus and Edit save at once. Selling takes the oldest lots at that broker first.
 
+## Features added later
+
+- Every table heading sorts when clicked (click again to reverse).
+- **Brokers** tab: profit, booked profit and XIRR per broker.
+- **Sectors** tab: four-tier classification (Macro, Sector, Industry, Basic industry) taken from Screener.in by the robot,
+  with a ranking of today and of every recorded day. History starts with the first robot run after this update.
+- **Mutual Funds** tab: summary, SIP calendar, categories, transactions, statement import (CSV or xlsx), redemptions with tax.
+- **Buy a stock** form with broker, strategy, stop loss, target and notes. Installable as an app (see the Help tab).
+- The robot also writes `classes.enc` and `history.enc` to the `data` branch.
+
 ## Safety
 
 - Never commit your sheet, statements, password or token.

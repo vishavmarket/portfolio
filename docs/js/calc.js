@@ -37,24 +37,36 @@ export function xirr(flows) {
   return (low + high) / 2;
 }
 
-// Totals for any set of lots against the latest quotes.
-export function summarise(lots, quotes, asOf = today()) {
-  const out = { invested: 0, value: 0, day: 0, qty: 0, missing: 0 };
+// Today's move of one lot. A lot bought on the market day itself is measured from its buy price.
+export function dayChange(lot, quote) {
+  if (!quote) return 0;
+  const reference = quote.date && lot.buyDate >= quote.date ? lot.price : quote.prevClose;
+  return reference ? lot.qty * (quote.price - reference) : 0;
+}
+
+export function lotFlows(lots, quotes, asOf = today()) {
   const flows = [];
   for (const lot of lots) {
     const quote = quotes[lot.symbol];
-    const cost = lot.qty * lot.price;
-    const worth = quote ? lot.qty * quote.price : cost;
-    out.invested += cost;
-    out.value += worth;
+    flows.push({ date: lot.buyDate, amount: -lot.qty * lot.price }, { date: asOf, amount: lot.qty * (quote ? quote.price : lot.price) });
+  }
+  return flows;
+}
+
+// Totals for any set of lots against the latest quotes.
+export function summarise(lots, quotes, asOf = today()) {
+  const out = { invested: 0, value: 0, day: 0, qty: 0, missing: 0 };
+  for (const lot of lots) {
+    const quote = quotes[lot.symbol];
+    out.invested += lot.qty * lot.price;
+    out.value += quote ? lot.qty * quote.price : lot.qty * lot.price;
     out.qty += lot.qty;
     if (!quote) out.missing++;
-    else if (quote.prevClose) out.day += lot.qty * (quote.price - quote.prevClose);
-    flows.push({ date: lot.buyDate, amount: -cost }, { date: asOf, amount: worth });
+    else out.day += dayChange(lot, quote);
   }
   out.gain = out.value - out.invested;
   out.returnPct = out.invested ? out.gain / out.invested : null;
-  out.xirr = xirr(flows);
+  out.xirr = xirr(lotFlows(lots, quotes, asOf));
   return out;
 }
 
@@ -128,8 +140,9 @@ export const LTCG_EXEMPTION = 125000;
 export function taxByYear(sales, slabRate = 30) {
   const years = groupBy(sales.filter((s) => !s.excluded), (s) => financialYear(s.sellDate));
   return Array.from(years).sort((a, b) => b[0].localeCompare(a[0])).map(([year, list]) => {
-    const total = (equity, long) => sum(
-      list.filter((s) => (s.taxClass !== "other") === equity && isLongTerm(s.buyDate, s.sellDate) === long), salePnl);
+    const isEquity = (s) => s.taxClass !== "other" && s.taxClass !== "slab";
+    const isLong = (s) => s.taxClass !== "slab" && isLongTerm(s.buyDate, s.sellDate); // debt funds: always slab rate
+    const total = (equity, long) => sum(list.filter((s) => isEquity(s) === equity && isLong(s) === long), salePnl);
     const net = { st: total(true, false), lt: total(true, true), otherSt: total(false, false), otherLt: total(false, true) };
     // Short-term losses may offset any gain; long-term losses only long-term gains.
     const taxable = { ...net };
@@ -158,4 +171,158 @@ export function fundValue(fund, navs) {
   const nav = fund.schemeCode ? navs[fund.schemeCode] : null;
   if (!nav || !fund.units) return { value: fund.value, day: 0, nav: null, date: null };
   return { value: fund.units * nav.nav, day: nav.prevNav ? fund.units * (nav.nav - nav.prevNav) : 0, nav: nav.nav, date: nav.date };
+}
+
+// ---- mutual fund transactions ----
+export const BUY_TYPES = ["Purchase", "SIP", "Switch in"];
+export const SELL_TYPES = ["Redemption", "Switch out"];
+export const TXN_TYPES = [...BUY_TYPES, ...SELL_TYPES];
+
+export function fundTaxClass(category = "") {
+  if (/^equity|elss/i.test(category)) return "equity";
+  if (/debt|liquid|bond|gilt|money|overnight|ultra/i.test(category)) return "slab";
+  return "other";
+}
+
+// Oldest units are sold first. Returns what is left and every sale matched to its purchase.
+export function fundPosition(fund) {
+  const ordered = [...(fund.txns || [])].sort((a, b) => a.date.localeCompare(b.date) || (BUY_TYPES.includes(a.type) ? -1 : 1));
+  const lots = [];
+  const sales = [];
+  const flows = [];
+  for (const t of ordered) {
+    if (BUY_TYPES.includes(t.type)) {
+      lots.push({ date: t.date, units: t.units, unitCost: t.amount / t.units });
+      flows.push({ date: t.date, amount: -t.amount });
+      continue;
+    }
+    flows.push({ date: t.date, amount: t.amount });
+    let need = t.units;
+    while (need > 1e-6 && lots.length) {
+      const lot = lots[0];
+      const take = Math.min(need, lot.units);
+      sales.push({ buyDate: lot.date, sellDate: t.date, units: take, cost: take * lot.unitCost, proceeds: (t.amount * take) / t.units });
+      lot.units -= take;
+      need -= take;
+      if (lot.units <= 1e-6) lots.shift();
+    }
+  }
+  return {
+    lots, sales, flows, units: sum(lots, (l) => l.units), invested: sum(lots, (l) => l.units * l.unitCost),
+    first: ordered[0]?.date || null, last: ordered.at(-1)?.date || null,
+  };
+}
+
+// Value of a fund: from its transactions when it has them, otherwise from the sheet (see "mode").
+export function fundState(fund, navs, asOf = today()) {
+  const nav = fund.schemeCode ? navs[fund.schemeCode] : null;
+  if (fund.txns?.length) {
+    const pos = fundPosition(fund);
+    const value = nav ? pos.units * nav.nav : pos.invested;
+    return {
+      mode: "transactions", units: pos.units, invested: pos.invested, value, nav: nav?.nav ?? null, navDate: nav?.date ?? null,
+      day: nav?.prevNav ? pos.units * (nav.nav - nav.prevNav) : 0, first: pos.first, last: pos.last,
+      xirr: nav ? xirr([...pos.flows, { date: asOf, amount: value }]) : null,
+    };
+  }
+  const old = fundValue(fund, navs);
+  return {
+    mode: "sheet", units: fund.units, invested: fund.invested, value: old.value, nav: old.nav, navDate: old.date, day: old.day,
+    first: fund.sipStart || null, last: null, xirr: null,
+  };
+}
+
+// Redemptions recorded as transactions, shaped like sold shares so Sold, Tax and Brokers can use them.
+export function fundSales(ledger) {
+  return ledger.funds.flatMap((fund) => fundPosition(fund).sales.map((s, i) => ({
+    id: `${fund.id}-${i}`, symbol: "", name: `${fund.house} ${fund.name}`, qty: s.units, buyPrice: s.cost / s.units,
+    sellPrice: s.proceeds / s.units, buyDate: s.buyDate, sellDate: s.sellDate, broker: fund.platform || "", strategy: "Mutual fund",
+    excluded: false, note: "Mutual fund redemption", taxClass: fund.taxClass || fundTaxClass(fund.category), fund: true,
+  })));
+}
+
+export const allSales = (ledger) => [...ledger.sales, ...fundSales(ledger)];
+
+export function nextSipDate(day, from = today()) {
+  const [y, m, d] = from.split("-").map(Number);
+  const make = (year, month) => {
+    const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    return `${year}-${String(month).padStart(2, "0")}-${String(Math.min(day, last)).padStart(2, "0")}`;
+  };
+  const here = make(y, m);
+  return here >= from ? here : m === 12 ? make(y + 1, 1) : make(y, m + 1);
+}
+
+export const monthsBetween = (from, to = today()) =>
+  Math.max(0, (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(to.slice(5, 7)) - Number(from.slice(5, 7)) - (to.slice(8) < from.slice(8) ? 1 : 0));
+
+// ---- brokers ----
+export const saleFlows = (sales) => sales.flatMap((s) => [
+  { date: s.buyDate, amount: -s.buyPrice * s.qty }, { date: s.sellDate, amount: s.sellPrice * s.qty }]);
+
+export function brokerStats(ledger, quotes, sales) {
+  const names = new Set([...ledger.lots.map((l) => l.broker), ...sales.map((s) => s.broker)]);
+  return Array.from(names, (name) => {
+    const lots = ledger.lots.filter((l) => l.broker === name);
+    const sold = sales.filter((s) => s.broker === name && !s.excluded);
+    const held = summarise(lots, quotes);
+    const booked = sum(sold, salePnl);
+    return {
+      name, lots: lots.length, trades: sold.length, ...held,
+      booked, bookedCost: sum(sold, (s) => s.buyPrice * s.qty), bookedXirr: xirr(saleFlows(sold)),
+      total: held.gain + booked,
+      overallXirr: xirr([...lotFlows(lots, quotes), ...saleFlows(sold)]),
+    };
+  });
+}
+
+// ---- sectors ----
+export const TIERS = [["macro", "Macro sector"], ["sector", "Sector"], ["industry", "Industry"], ["basic", "Basic industry"]];
+
+export function sectorStats(lots, quotes, classOf, tier) {
+  const groups = new Map();
+  for (const lot of lots) {
+    const quote = quotes[lot.symbol];
+    const name = classOf(lot.symbol)[tier];
+    if (!groups.has(name)) groups.set(name, { name, invested: 0, value: 0, day: 0, stocks: new Map() });
+    const g = groups.get(name);
+    const value = lot.qty * (quote ? quote.price : lot.price);
+    const day = dayChange(lot, quote);
+    g.invested += lot.qty * lot.price;
+    g.value += value;
+    g.day += day;
+    const stock = g.stocks.get(lot.symbol) || { symbol: lot.symbol, value: 0, day: 0 };
+    stock.value += value;
+    stock.day += day;
+    g.stocks.set(lot.symbol, stock);
+  }
+  return Array.from(groups.values(), (g) => ({ ...g, stocks: Array.from(g.stocks.values()), gain: g.value - g.invested }));
+}
+
+// Adds up the saved daily moves of the last `count` recorded days (all of them if count is 0).
+export function sectorsFromHistory(days, classOf, tier, count = 0) {
+  const dates = Object.keys(days).sort().slice(count ? -count : 0);
+  const groups = new Map();
+  for (const date of dates) {
+    for (const [symbol, [, day]] of Object.entries(days[date].stocks || {})) {
+      const name = classOf(symbol)[tier];
+      const g = groups.get(name) || { name, day: 0, stocks: new Map() };
+      g.day += day;
+      g.stocks.set(symbol, (g.stocks.get(symbol) || 0) + day);
+      groups.set(name, g);
+    }
+  }
+  return { dates, groups: Array.from(groups.values(), (g) => ({ name: g.name, day: g.day, stocks: Array.from(g.stocks, ([symbol, day]) => ({ symbol, day })) })) };
+}
+
+export function rankDay(entry, classOf, tier) {
+  const groups = new Map();
+  for (const [symbol, [value, day]] of Object.entries(entry.stocks || {})) {
+    const name = classOf(symbol)[tier];
+    const g = groups.get(name) || { name, value: 0, day: 0 };
+    g.value += value;
+    g.day += day;
+    groups.set(name, g);
+  }
+  return Array.from(groups.values()).sort((a, b) => b.day - a.day);
 }

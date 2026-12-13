@@ -6,9 +6,11 @@ amounts or error messages that could contain a URL.
 import base64
 import csv
 import datetime as dt
+import html as htmllib
 import io
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -64,7 +66,8 @@ def read_file(name):
         if error.code == 404:
             return None, None
         raise
-    return base64.b64decode(found["content"]).decode(), found["sha"]
+    content = found.get("content") or api(f"/git/blobs/{found['sha']}")["content"]  # files over 1 MB come as blobs
+    return base64.b64decode(content).decode(), found["sha"]
 
 
 def write_file(name, text, sha):
@@ -193,11 +196,103 @@ def collect(symbols, codes, previous):
             "quotes": quotes, "navs": navs, "indices": indices}, quote_failures, nav_failures
 
 
+# ---- sectors (Screener.in lists NSE's four-tier classification) ----
+SCREENER = "https://www.screener.in"
+MARKET_LINK = re.compile(r'<a[^>]*href="(/market/[^"]*)"[^>]*title="([^"]*)"[^>]*>([^<]*)</a>')
+ANY_MARKET_LINK = re.compile(r'<a[^>]*href="(/market/[^"]*)"[^>]*>([^<]*)</a>')
+clean = lambda text: re.sub(r"\s+", " ", htmllib.unescape(text)).strip()
+
+
+def classify(symbol, names):
+    """Macro sector, sector, industry and basic industry of one company, or None."""
+    page = get(f"{SCREENER}/company/{urllib.parse.quote(symbol)}/").decode("utf-8", "replace")
+    links = [(h, t, clean(n)) for h, t, n in MARKET_LINK.findall(page)]
+    industry = next((l for l in links if l[1] == "Broad Industry"), None)
+    basic = next((l for l in links if l[1] == "Industry"), None)
+    if not industry:
+        return None
+    macro_code, sector_code = industry[0].strip("/").split("/")[1:3]
+    if macro_code not in names or sector_code not in names:
+        category = get(SCREENER + industry[0]).decode("utf-8", "replace")
+        for href, text in ANY_MARKET_LINK.findall(category):
+            if href == f"/market/{macro_code}/":
+                names[macro_code] = clean(text)
+            elif href == f"/market/{macro_code}/{sector_code}/":
+                names[sector_code] = clean(text)
+        time.sleep(1.5)
+    heading = re.search(r"<h1[^>]*>(.*?)</h1>", page, re.S)
+    return {"macro": names.get(macro_code, "Unclassified"), "sector": names.get(sector_code, "Unclassified"),
+            "industry": industry[2], "basic": basic[2] if basic else industry[2], "name": clean(re.sub("<[^>]+>", "", heading.group(1))) if heading else symbol}
+
+
+def ensure_classes(symbols, classes, limit=60):
+    """Looks up companies we have not classified yet. Politely slow, and gives up for the day if blocked."""
+    classes.setdefault("names", {})
+    classes.setdefault("stocks", {})
+    classes.setdefault("tried", {})
+    today = dt.datetime.now(IST).date()
+    wanted = [s for s in symbols if s not in classes["stocks"]
+              and (today - dt.date.fromisoformat(classes["tried"].get(s, "2000-01-01"))).days >= 3][:limit]
+    fresh = 0
+    for symbol in wanted:
+        try:
+            found = classify(symbol, classes["names"])
+        except urllib.error.HTTPError as error:
+            if error.code in (403, 429):
+                break
+            found = None
+        except Exception:
+            found = None
+        classes["tried"][symbol] = today.isoformat()
+        if found:
+            classes["stocks"][symbol] = found
+            fresh += 1
+        time.sleep(1.5)
+    return fresh, len(wanted)
+
+
+# ---- daily history for the sector ranking ----
+FUND_BUY = ("Purchase", "SIP", "Switch in")
+
+
+def add_snapshot(history, ledger, prices):
+    quotes = prices["quotes"]
+    dates = [q["date"] for q in quotes.values() if q.get("date")]
+    day = max(dates) if dates else dt.datetime.now(IST).date().isoformat()
+    stocks = {}
+    for lot in ledger["lots"]:
+        q = quotes.get(lot["symbol"])
+        if not q:
+            continue
+        reference = lot["price"] if q.get("date") and lot["buyDate"] >= q["date"] else q.get("prevClose")
+        move = lot["qty"] * (q["price"] - reference) if reference else 0
+        entry = stocks.setdefault(lot["symbol"], [0.0, 0.0])
+        entry[0] += lot["qty"] * q["price"]
+        entry[1] += move
+    fund_value = fund_move = 0.0
+    for fund in ledger["funds"]:
+        nav = prices["navs"].get(str(fund.get("schemeCode")))
+        txns = fund.get("txns") or []
+        units = sum(t["units"] if t["type"] in FUND_BUY else -t["units"] for t in txns) if txns else fund.get("units")
+        if nav and units:
+            fund_value += units * nav["nav"]
+            fund_move += units * (nav["nav"] - nav["prevNav"]) if nav.get("prevNav") else 0
+    days = history.setdefault("days", {})
+    days[day] = {"stocks": {k: [round(v[0]), round(v[1])] for k, v in stocks.items()}, "funds": [round(fund_value), round(fund_move)]}
+    for old in sorted(days)[:-800]:
+        del days[old]
+    return day, len(stocks)
+
+
 def selftest():
     """Check the real sources with sample symbols; touches no portfolio data."""
     prices, quote_failures, nav_failures = collect(["TCS", "WIPRO", "GOLDBEES"], ["122639"], {})
     print(json.dumps(prices, indent=1))
-    ok = not quote_failures and not nav_failures and len(prices["indices"]) == 2
+    classes = {}
+    fresh, asked = ensure_classes(["TCS", "CUPID", "M&M"], classes)
+    print(f"Sectors: {fresh} of {asked}")
+    print(json.dumps(classes["stocks"], indent=1))
+    ok = not quote_failures and not nav_failures and len(prices["indices"]) == 2 and fresh == asked
     sys.exit(0 if ok else 1)
 
 
@@ -215,19 +310,33 @@ def main():
         ledger = decrypt(ledger_text, password)
     except Exception:
         sys.exit("The PORTFOLIO_PASSWORD secret does not match the website password.")
-    old_text, old_sha = read_file("prices.enc")
-    previous = {}
-    if old_text:
+
+    def load(name, empty):
+        text, sha = read_file(name)
+        if not text:
+            return empty, None
         try:
-            previous = decrypt(old_text, password)
+            return decrypt(text, password), sha
         except Exception:
-            previous = {}
+            return empty, sha
+
+    previous, prices_sha = load("prices.enc", {})
+    classes, classes_sha = load("classes.enc", {})
+    history, history_sha = load("history.enc", {})
     symbols = sorted({lot["symbol"] for lot in ledger["lots"]})
     codes = sorted({str(f["schemeCode"]) for f in ledger["funds"] if f.get("schemeCode")})
     prices, quote_failures, _ = collect(symbols, codes, previous)
     if symbols and quote_failures == len(symbols):
         sys.exit("No stock price source answered; the old prices were kept.")
-    write_file("prices.enc", encrypt(prices, password), old_sha)
+    write_file("prices.enc", encrypt(prices, password), prices_sha)
+    fresh, asked = ensure_classes(symbols, classes)
+    known = sum(1 for s in symbols if s in classes["stocks"])
+    print(f"Sectors: {known} of {len(symbols)} known ({fresh} new of {asked} asked)")
+    if asked:
+        write_file("classes.enc", encrypt(classes, password), classes_sha)
+    day, counted = add_snapshot(history, ledger, prices)
+    write_file("history.enc", encrypt(history, password), history_sha)
+    print(f"History: {len(history['days'])} days saved ({counted} stocks counted)")
     print("Saved.")
 
 
