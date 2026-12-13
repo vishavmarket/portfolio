@@ -8,7 +8,7 @@ import urllib.request
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
       "Accept-Language": "en-US,en;q=0.9"}
-SAMPLE = ["TCS", "WIPRO", "CUPID"]
+SAMPLE = ["TCS", "CUPID"]
 
 
 def nse():
@@ -31,8 +31,8 @@ def screener():
     for symbol in SAMPLE:
         request = urllib.request.Request(f"https://www.screener.in/company/{symbol}/", headers=UA)
         page = urllib.request.urlopen(request, timeout=30).read().decode("utf-8", "replace")
-        tiers = re.findall(r'<a href="/market/[^"]+"[^>]*title="([^"]+)"[^>]*>([^<]+)</a>', page)
-        out.append(f"{symbol}: {tiers[:6]} len={len(page)}")
+        links = re.findall(r'<a[^>]*href="/market/[^"]*"[^>]*>[^<]*</a>', page)
+        out.append(f"{symbol}: {links[:8]}")
     return "; ".join(out)
 
 
