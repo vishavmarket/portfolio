@@ -22,7 +22,9 @@ async function api(path, options = {}) {
 export async function readFile(name) {
   try {
     const file = await api(`/contents/${name}?ref=${DATA}`);
-    return { sha: file.sha, text: atob(file.content.replace(/\n/g, "")) };
+    // Files over 1 MB come without their content: fetch them as a blob instead.
+    const content = file.content || (await api(`/git/blobs/${file.sha}`)).content;
+    return { sha: file.sha, text: atob(content.replace(/\n/g, "")) };
   } catch (error) {
     if (error.status === 404) return null;
     throw error;

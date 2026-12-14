@@ -64,7 +64,8 @@ def read_file(name):
         if error.code == 404:
             return None, None
         raise
-    return base64.b64decode(found["content"]).decode(), found["sha"]
+    content = found.get("content") or api(f"/git/blobs/{found['sha']}")["content"]  # files over 1 MB come as blobs
+    return base64.b64decode(content).decode(), found["sha"]
 
 
 def write_file(name, text, sha):
@@ -193,11 +194,143 @@ def collect(symbols, codes, previous):
             "quotes": quotes, "navs": navs, "indices": indices}, quote_failures, nav_failures
 
 
+# ---- relative strength against the Nifty 50, worked out from daily closing prices ----
+WINDOWS = {"r1m": 21, "r3m": 63, "r6m": 126, "r9m": 189, "r12m": 252}
+
+
+def history_closes(ticker):
+    """Daily closes, oldest first, as a list of (date, close)."""
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}?range=2y&interval=1d"
+    result = json.loads(get(url))["chart"]["result"][0]
+    day_of = lambda stamp: dt.datetime.fromtimestamp(stamp, IST).date().isoformat()
+    closes = result["indicators"]["quote"][0].get("close", [])
+    series = {}
+    for stamp, close in zip(result.get("timestamp", []), closes):
+        if close:
+            series[day_of(stamp)] = float(close)
+    return sorted(series.items())
+
+
+def level_on(series, day):
+    """The last close on or before a day (series sorted oldest first)."""
+    found = None
+    for d, close in series:
+        if d > day:
+            break
+        found = close
+    return found
+
+
+def strength_of(series, nifty):
+    """Returns, outperformance against the Nifty and trend figures for one stock, or None."""
+    if len(series) < 64 or len(nifty) < 64:
+        return None
+    price = series[-1][1]
+    out = {"price": round(price, 2), "date": series[-1][0]}
+    nifty_now = nifty[-1][1]
+    relative = {}
+    for key, n in WINDOWS.items():
+        if len(series) > n:
+            then_day, then = series[-1 - n]
+            base = level_on(nifty, then_day)
+            out[key] = round(price / then - 1, 4)
+            relative[key] = ((1 + out[key]) / (nifty_now / base) - 1) if base else None
+        else:
+            out[key] = None
+            relative[key] = None
+    for key, name in (("r3m", "rs3"), ("r6m", "rs6"), ("r12m", "rs12")):
+        out[name] = round(relative[key], 4) if relative[key] is not None else None
+    # Score: recent months count more. Needs at least six months of history.
+    weights = {"r3m": 0.4, "r6m": 0.2, "r9m": 0.2, "r12m": 0.2}
+    usable = {k: w for k, w in weights.items() if relative.get(k) is not None}
+    out["score"] = round(sum(relative[k] * w for k, w in usable.items()) / sum(usable.values()), 4) if "r6m" in usable else None
+    closes = [c for _, c in series]
+    year = closes[-252:]
+    out["high52"] = round(max(year), 2)
+    out["from52"] = round(price / max(year) - 1, 4)
+    out["dma50"] = round(sum(closes[-50:]) / len(closes[-50:]), 2) if len(closes) >= 50 else None
+    out["dma200"] = round(sum(closes[-200:]) / 200, 2) if len(closes) >= 200 else None
+    ratios = [c / level_on(nifty, d) for d, c in series[-252:] if level_on(nifty, d)]
+    out["rsLine"] = None
+    if len(ratios) >= 50:
+        if ratios[-1] >= 0.97 * max(ratios):
+            out["rsLine"] = "High"
+        elif ratios[-1] > sum(ratios[-50:]) / 50:
+            out["rsLine"] = "Rising"
+        else:
+            out["rsLine"] = "Falling"
+    return out
+
+
+def collect_strength(symbols, previous):
+    """Strength figures for every symbol. A stock that fails keeps its last figures."""
+    result = {"stocks": dict(previous.get("stocks", {}))}
+    try:
+        nifty = history_closes("^NSEI")
+    except Exception:
+        return previous, 0, len(symbols)
+    now = {}
+    for key, n in WINDOWS.items():
+        if key in ("r1m", "r3m", "r6m", "r12m") and len(nifty) > n:
+            now[key] = round(nifty[-1][1] / nifty[-1 - n][1] - 1, 4)
+    result["index"] = now
+    result["asOf"] = nifty[-1][0]
+    done = failed = 0
+    for symbol in symbols:
+        try:
+            found = strength_of(history_closes(symbol + ".NS"), nifty)
+        except Exception:
+            found = None
+        if found:
+            result["stocks"][symbol] = found
+            done += 1
+        else:
+            failed += 1
+        time.sleep(0.3)
+    return result, done, failed
+
+
+# ---- daily history for the sector ranking ----
+FUND_BUY = ("Purchase", "SIP", "Switch in")
+
+
+def add_snapshot(history, ledger, prices):
+    quotes = prices["quotes"]
+    dates = [q["date"] for q in quotes.values() if q.get("date")]
+    day = max(dates) if dates else dt.datetime.now(IST).date().isoformat()
+    stocks = {}
+    for lot in ledger["lots"]:
+        q = quotes.get(lot["symbol"])
+        if not q:
+            continue
+        reference = lot["price"] if q.get("date") and lot["buyDate"] >= q["date"] else q.get("prevClose")
+        move = lot["qty"] * (q["price"] - reference) if reference else 0
+        entry = stocks.setdefault(lot["symbol"], [0.0, 0.0])
+        entry[0] += lot["qty"] * q["price"]
+        entry[1] += move
+    fund_value = fund_move = 0.0
+    for fund in ledger["funds"]:
+        nav = prices["navs"].get(str(fund.get("schemeCode")))
+        txns = fund.get("txns") or []
+        units = sum(t["units"] if t["type"] in FUND_BUY else -t["units"] for t in txns) if txns else fund.get("units")
+        if nav and units:
+            fund_value += units * nav["nav"]
+            fund_move += units * (nav["nav"] - nav["prevNav"]) if nav.get("prevNav") else 0
+    days = history.setdefault("days", {})
+    days[day] = {"stocks": {k: [round(v[0]), round(v[1])] for k, v in stocks.items()}, "funds": [round(fund_value), round(fund_move)]}
+    for old in sorted(days)[:-800]:
+        del days[old]
+    return day, len(stocks)
+
+
 def selftest():
     """Check the real sources with sample symbols; touches no portfolio data."""
     prices, quote_failures, nav_failures = collect(["TCS", "WIPRO", "GOLDBEES"], ["122639"], {})
     print(json.dumps(prices, indent=1))
-    ok = not quote_failures and not nav_failures and len(prices["indices"]) == 2
+    strength, done, failed = collect_strength(["TCS", "WIPRO"], {})
+    print(f"Strength: {done} of {done + failed}")
+    print(json.dumps({"index": strength.get("index"), "stocks": strength["stocks"]}, indent=1))
+    ok = not quote_failures and not nav_failures and len(prices["indices"]) == 2 and done == 2 and strength["stocks"]["TCS"]["score"] is not None
     sys.exit(0 if ok else 1)
 
 
@@ -215,19 +348,35 @@ def main():
         ledger = decrypt(ledger_text, password)
     except Exception:
         sys.exit("The PORTFOLIO_PASSWORD secret does not match the website password.")
-    old_text, old_sha = read_file("prices.enc")
-    previous = {}
-    if old_text:
+
+    def load(name, empty):
+        text, sha = read_file(name)
+        if not text:
+            return empty, None
         try:
-            previous = decrypt(old_text, password)
+            return decrypt(text, password), sha
         except Exception:
-            previous = {}
+            return empty, sha
+
+    previous, prices_sha = load("prices.enc", {})
+    strength_old, strength_sha = load("strength.enc", {})
+    history, history_sha = load("history.enc", {})
     symbols = sorted({lot["symbol"] for lot in ledger["lots"]})
     codes = sorted({str(f["schemeCode"]) for f in ledger["funds"] if f.get("schemeCode")})
     prices, quote_failures, _ = collect(symbols, codes, previous)
     if symbols and quote_failures == len(symbols):
         sys.exit("No stock price source answered; the old prices were kept.")
-    write_file("prices.enc", encrypt(prices, password), old_sha)
+    write_file("prices.enc", encrypt(prices, password), prices_sha)
+    try:
+        strength, done, failed = collect_strength(symbols, strength_old)
+        print(f"Strength: {done} of {done + failed} updated")
+        if done:
+            write_file("strength.enc", encrypt(strength, password), strength_sha)
+    except Exception as error:
+        print(f"Strength skipped: {type(error).__name__}")
+    day, counted = add_snapshot(history, ledger, prices)
+    write_file("history.enc", encrypt(history, password), history_sha)
+    print(f"History: {len(history['days'])} days saved ({counted} stocks counted)")
     print("Saved.")
 
 

@@ -48,3 +48,15 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 dialog .row { justify-content: flex-end; margin-top: 14px; }
 .error { color: var(--down); }
 #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 8px; max-width: 92vw; }
+.sorter { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; white-space: nowrap; }
+.sorter:hover { color: var(--text); text-decoration: underline; }
+th[aria-sort="ascending"], th[aria-sort="descending"] { color: var(--text); }
+dialog .wide, dialog form.wide { width: min(700px, 86vw); }
+dialog:has(.wide) { width: min(740px, 94vw); }
+.tall { max-height: 52vh; overflow: auto; }
+ol { padding-left: 20px; margin: 0; }
+li { margin: 6px 0; }
+td small, th small { white-space: normal; }
+
+a.chart{font-size:.75rem;white-space:nowrap}
+.flag{color:var(--down,#b42318)}
