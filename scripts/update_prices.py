@@ -200,7 +200,7 @@ WINDOWS = {"r1m": 21, "r3m": 63, "r6m": 126, "r9m": 189, "r12m": 252}
 
 def history_closes(ticker):
     """Daily closes, oldest first, as a list of (date, close)."""
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}?range=2y&interval=1d"
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}?range=5y&interval=1d"
     result = json.loads(get(url))["chart"]["result"][0]
     day_of = lambda stamp: dt.datetime.fromtimestamp(stamp, IST).date().isoformat()
     closes = result["indicators"]["quote"][0].get("close", [])
@@ -268,7 +268,7 @@ def collect_strength(symbols, previous):
     try:
         nifty = history_closes("^NSEI")
     except Exception:
-        return previous, 0, len(symbols)
+        return previous, 0, len(symbols), {}, []
     now = {}
     for key, n in WINDOWS.items():
         if key in ("r1m", "r3m", "r6m", "r12m") and len(nifty) > n:
@@ -276,9 +276,12 @@ def collect_strength(symbols, previous):
     result["index"] = now
     result["asOf"] = nifty[-1][0]
     done = failed = 0
+    closes = {}
     for symbol in symbols:
         try:
-            found = strength_of(history_closes(symbol + ".NS"), nifty)
+            series = history_closes(symbol + ".NS")
+            closes[symbol] = series
+            found = strength_of(series, nifty)
         except Exception:
             found = None
         if found:
@@ -287,7 +290,58 @@ def collect_strength(symbols, previous):
         else:
             failed += 1
         time.sleep(0.3)
-    return result, done, failed
+    return result, done, failed, closes, nifty
+
+
+# ---- value over time: weekly closing prices, so the website can draw invested against value ----
+def weekly_dates(calendar, start):
+    """The last trading day of every week from start, taken from a sorted list of (date, close)."""
+    last = {}
+    for day, _ in calendar:
+        if day >= start:
+            year, week, _ = dt.date.fromisoformat(day).isocalendar()
+            last[(year, week)] = day
+    return sorted(last.values())
+
+
+def levels(series, days):
+    """For each day, the last close on or before it (None before the first close)."""
+    out, i, last = [], 0, None
+    for day in days:
+        while i < len(series) and series[i][0] <= day:
+            last = series[i][1]
+            i += 1
+        out.append(round(last, 4) if last is not None else None)
+    return out
+
+
+def fund_history(code):
+    rows = json.loads(get(f"https://api.mfapi.in/mf/{int(code)}"))["data"]
+    out = []
+    for row in rows:
+        d, m, y = row["date"].split("-")
+        out.append((f"{y}-{m}-{d}", float(row["nav"])))
+    return sorted(out)
+
+
+def build_curve(ledger, closes, nifty, previous):
+    starts = [lot["buyDate"] for lot in ledger["lots"] if lot.get("buyDate")]
+    starts += [t["date"] for f in ledger["funds"] for t in f.get("txns", [])]
+    if not nifty or not starts:
+        return previous, 0
+    earliest = max(min(starts), (dt.date.today() - dt.timedelta(days=365 * 5)).isoformat())
+    days = weekly_dates(nifty, earliest)
+    if not days:
+        return previous, 0
+    out = {"asOf": nifty[-1][0], "dates": days, "stocks": {s: levels(series, days) for s, series in closes.items()}, "funds": {}}
+    for code in sorted({str(f["schemeCode"]) for f in ledger["funds"] if f.get("schemeCode") and f.get("txns")}):
+        try:
+            out["funds"][code] = levels(fund_history(code), days)
+        except Exception:
+            if code in previous.get("funds", {}) and previous.get("dates") == days:
+                out["funds"][code] = previous["funds"][code]
+        time.sleep(0.3)
+    return out, len(out["stocks"]) + len(out["funds"])
 
 
 # ---- daily history for the sector ranking ----
@@ -327,10 +381,14 @@ def selftest():
     """Check the real sources with sample symbols; touches no portfolio data."""
     prices, quote_failures, nav_failures = collect(["TCS", "WIPRO", "GOLDBEES"], ["122639"], {})
     print(json.dumps(prices, indent=1))
-    strength, done, failed = collect_strength(["TCS", "WIPRO"], {})
+    strength, done, failed, closes, nifty = collect_strength(["TCS", "WIPRO"], {})
     print(f"Strength: {done} of {done + failed}")
     print(json.dumps({"index": strength.get("index"), "stocks": strength["stocks"]}, indent=1))
-    ok = not quote_failures and not nav_failures and len(prices["indices"]) == 2 and done == 2 and strength["stocks"]["TCS"]["score"] is not None
+    days = weekly_dates(nifty, (dt.date.today() - dt.timedelta(days=730)).isoformat())
+    tcs, fund = levels(closes["TCS"], days), levels(fund_history(122639), days)
+    print(f"Chart history: {len(days)} weeks, TCS points {sum(v is not None for v in tcs)}, fund points {sum(v is not None for v in fund)}")
+    curve_ok = len(days) > 90 and sum(v is not None for v in tcs) > 90 and sum(v is not None for v in fund) > 90
+    ok = not quote_failures and not nav_failures and len(prices["indices"]) == 2 and done == 2 and strength["stocks"]["TCS"]["score"] is not None and curve_ok
     sys.exit(0 if ok else 1)
 
 
@@ -360,6 +418,7 @@ def main():
 
     previous, prices_sha = load("prices.enc", {})
     strength_old, strength_sha = load("strength.enc", {})
+    curve_old, curve_sha = load("curve.enc", {})
     history, history_sha = load("history.enc", {})
     symbols = sorted({lot["symbol"] for lot in ledger["lots"]})
     codes = sorted({str(f["schemeCode"]) for f in ledger["funds"] if f.get("schemeCode")})
@@ -368,10 +427,14 @@ def main():
         sys.exit("No stock price source answered; the old prices were kept.")
     write_file("prices.enc", encrypt(prices, password), prices_sha)
     try:
-        strength, done, failed = collect_strength(symbols, strength_old)
+        strength, done, failed, closes, nifty = collect_strength(symbols, strength_old)
         print(f"Strength: {done} of {done + failed} updated")
         if done:
             write_file("strength.enc", encrypt(strength, password), strength_sha)
+            curve, series_count = build_curve(ledger, closes, nifty, curve_old)
+            if series_count:
+                write_file("curve.enc", encrypt(curve, password), curve_sha)
+            print(f"Chart history: {series_count} series")
     except Exception as error:
         print(f"Strength skipped: {type(error).__name__}")
     day, counted = add_snapshot(history, ledger, prices)

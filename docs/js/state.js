@@ -3,7 +3,7 @@ import { TIERS } from "./calc.js";
 
 export const state = {
   password: "", ledger: null, sha: null, prices: {}, classes: {}, history: {}, strength: {},
-  tab: "Stocks", open: new Set(), broker: "", soldBroker: "", year: "", brokerYear: "", tier: "sector", period: "today",
+  tab: "Stocks", open: new Set(), broker: "*", soldBroker: "*", fundPlatform: "*", fyBroker: "*", fyType: "all", chartRange: "all", curve: {}, year: "", brokerYear: "", tier: "sector", period: "today",
   unsaved: false, busy: false,
 };
 
