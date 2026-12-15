@@ -95,11 +95,13 @@ export function sellShares(ledger, { symbol, broker, qty, price, date, charges =
   for (const lot of lots) {
     if (left <= 1e-9) break;
     const take = Math.min(left, lot.qty);
+    const buyCharges = round((lot.charges || 0) * (take / lot.qty), 4);
     created.push({
-      id: newId(), symbol, name: lot.name || symbol, qty: take, buyPrice: lot.price, sellPrice: net,
+      id: newId(), symbol, name: lot.name || symbol, qty: take, buyPrice: lot.price, sellPrice: net, buyCharges, sellCharges: round(charges * (take / qty), 4), serial: lot.serial ?? null,
       buyDate: lot.buyDate, sellDate: date, broker, strategy: reason || lot.strategy, excluded: false, note: "",
       taxClass: taxClassFor(symbol),
     });
+    lot.charges = round((lot.charges || 0) - buyCharges, 4);
     lot.qty = round(lot.qty - take, 4);
     left = round(left - take, 4);
   }
@@ -366,4 +368,22 @@ export const chartUrl = (symbol) => `https://www.tradingview.com/chart/?symbol=$
 export function rankStrength(stocks) {
   const scored = Object.entries(stocks).filter(([, m]) => m.score !== null && m.score !== undefined).sort((a, b) => b[1].score - a[1].score);
   return { rank: new Map(scored.map(([symbol], i) => [symbol, i + 1])), count: scored.length };
+}
+
+// ---- profit by financial year, split into long and short term ----
+export const termOf = (sale) => (sale.taxClass !== "slab" && isLongTerm(sale.buyDate, sale.sellDate) ? "long" : "short");
+
+// Returns { years: [FY...], rows: [{ key, byYear: { FY: { st, lt, n } } }] } grouped by keyOf(sale).
+export function profitByYear(sales, keyOf = () => "All") {
+  const real = sales.filter((s) => !s.excluded);
+  const years = Array.from(new Set(real.map((s) => financialYear(s.sellDate)))).sort().reverse();
+  const rows = Array.from(groupBy(real, keyOf), ([key, list]) => {
+    const byYear = {};
+    for (const year of years) {
+      const mine = list.filter((s) => financialYear(s.sellDate) === year);
+      byYear[year] = { st: sum(mine.filter((s) => termOf(s) === "short"), salePnl), lt: sum(mine.filter((s) => termOf(s) === "long"), salePnl), n: mine.length };
+    }
+    return { key, byYear, st: sum(Object.values(byYear), (y) => y.st), lt: sum(Object.values(byYear), (y) => y.lt) };
+  });
+  return { years, rows };
 }

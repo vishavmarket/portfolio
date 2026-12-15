@@ -8,6 +8,14 @@ export const raw = (text) => new Safe(text);
 export function paint(target, content) {
   target.innerHTML = content.value;
   for (const bar of target.querySelectorAll("[data-w]")) bar.style.width = `${bar.dataset.w}%`;
+  // Text columns (names, sectors, terms) read left to right: heading and cells line up on the left.
+  for (const table of target.querySelectorAll("table")) {
+    const heads = Array.from(table.tHead?.rows[0]?.cells || []);
+    heads.forEach((th, i) => {
+      if (!th.classList.contains("txt")) return;
+      for (const row of table.tBodies[0].rows) if (row.cells.length === heads.length) row.cells[i].style.textAlign = "left";
+    });
+  }
 }
 
 // ---- formats ----
@@ -74,9 +82,10 @@ export function sortedTable({ id, columns, items, row, foot = "", empty = "Nothi
     }).map((x) => x[0]);
   }
   const head = columns.map((c, i) => {
+    const text = i > 0 && c.v && typeof items.map(c.v).find((x) => x !== null && x !== undefined && x !== "") === "string" && !c.right;
     if (!c.v) return html`<th>${c.h}</th>`;
     const on = i === now.col;
-    return html`<th aria-sort="${on ? (now.dir > 0 ? "ascending" : "descending") : "none"}"><button class="sorter" data-action="sort" data-id="${id}|${i}">${c.h}${on ? (now.dir > 0 ? " ▲" : " ▼") : ""}</button></th>`;
+    return html`<th class="${text ? "txt" : ""}" aria-sort="${on ? (now.dir > 0 ? "ascending" : "descending") : "none"}"><button class="sorter" data-action="sort" data-id="${id}|${i}">${c.h}${on ? (now.dir > 0 ? " ▲" : " ▼") : ""}</button></th>`;
   });
   return html`<div class="scroll"><table><thead><tr>${head}</tr></thead><tbody>${ordered.map(row)}${foot}</tbody></table></div>`;
 }
@@ -127,4 +136,39 @@ export function askForm(title, fields, submit, extra = {}) {
   form.querySelector("[data-close]").addEventListener("click", () => dialog.close());
   form.querySelector("[data-remove]")?.addEventListener("click", () => { if (confirm("Delete this entry?")) run(extra.remove); });
   if (!dialog.open) dialog.showModal();
+}
+
+// ---- line chart: invested against value over time (plain SVG, no library) ----
+const compact = (v) => (Math.abs(v) >= 1e7 ? `₹${fine.format(v / 1e7)} Cr` : Math.abs(v) >= 1e5 ? `₹${fine.format(v / 1e5)} L` : `₹${whole.format(v)}`);
+const niceStep = (span) => {
+  const raw = span / 4;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 2.5, 5, 10].map((m) => m * power).find((x) => x >= raw);
+};
+
+// points: [{ date: "YYYY-MM-DD", invested, value }]
+export function lineChart(title, points, note = "") {
+  if (points.length < 2) return html`<div class="card"><h2>${title}</h2><p class="note">${note || "Not enough history to draw a chart yet."}</p></div>`;
+  const W = 640, H = 250, L = 64, R = 12, T = 12, B = 28;
+  const max = Math.max(...points.flatMap((p) => [p.invested, p.value]));
+  const step = niceStep(max);
+  const top = Math.ceil(max / step) * step;
+  const t0 = Date.parse(points[0].date), t1 = Date.parse(points.at(-1).date);
+  const x = (d) => L + ((Date.parse(d) - t0) / (t1 - t0 || 1)) * (W - L - R);
+  const y = (v) => T + (1 - v / top) * (H - T - B);
+  const path = (key) => points.map((p, i) => `${i ? "L" : "M"}${x(p.date).toFixed(1)},${y(p[key]).toFixed(1)}`).join("");
+  const grid = Array.from({ length: Math.round(top / step) + 1 }, (_, i) => i * step);
+  const months = Math.max(1, Math.round((t1 - t0) / 2.6e9 / 5));
+  const labels = [];
+  for (let d = new Date(t0), n = 0; d <= t1; d = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + months, 1)), n++) labels.push(new Date(d));
+  const last = points.at(-1);
+  const gain = last.value - last.invested;
+  return html`<div class="card chart-card"><h2>${title}</h2>
+    <p class="row"><span class="key key-invested">Invested ${money(last.invested)}</span><span class="key key-value">Value ${money(last.value)}</span><span>${gain >= 0 ? "Gain" : "Loss"} ${money(Math.abs(gain))}</span></p>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${title}: invested against value">
+      ${grid.map((g) => raw(`<line class="grid" x1="${L}" x2="${W - R}" y1="${y(g).toFixed(1)}" y2="${y(g).toFixed(1)}"/><text class="axis" x="${L - 6}" y="${(y(g) + 4).toFixed(1)}" text-anchor="end">${compact(g)}</text>`))}
+      ${labels.map((d) => raw(`<text class="axis" x="${x(d.toISOString().slice(0, 10)).toFixed(1)}" y="${H - 8}" text-anchor="middle">${d.toLocaleString("en-GB", { month: "short", year: "2-digit", timeZone: "UTC" })}</text>`))}
+      <path class="line line-invested" d="${path("invested")}"/><path class="line line-value" d="${path("value")}"/>
+      ${points.filter((_, i) => i % Math.ceil(points.length / 90) === 0 || i === points.length - 1).map((p) => raw(`<circle class="hit" cx="${x(p.date).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="6"><title>${p.date}: invested ${money(p.invested)}, value ${money(p.value)}</title></circle>`))}
+    </svg>${note ? html`<p class="note">${note}</p>` : ""}</div>`;
 }

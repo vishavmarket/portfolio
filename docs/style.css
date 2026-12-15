@@ -60,3 +60,27 @@ td small, th small { white-space: normal; }
 
 a.chart{font-size:.75rem;white-space:nowrap}
 .flag{color:var(--down,#b42318)}
+/* Help sits at the right of the tabs, in quiet colours */
+nav button.help { margin-left: auto; font-size: 12px; opacity: .75; }
+nav button.help.on { border-bottom-color: var(--line); font-weight: 400; opacity: 1; }
+.heading { justify-content: space-between; margin-bottom: 8px; }
+.heading h2 { margin: 0; }
+.section { margin: 22px 0 10px; }
+.lvl1 td:first-child { padding-left: 22px; }
+.lvl2 td:first-child { padding-left: 42px; }
+.lvl0 td { font-weight: 600; }
+/* invested against value chart */
+.chart-card svg { width: 100%; height: auto; display: block; }
+.chart-card .grid { stroke: var(--line); stroke-width: 1; }
+.chart-card .axis { fill: var(--muted); font-size: 11px; }
+.line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.line-invested { stroke: var(--muted); stroke-dasharray: 5 4; }
+.line-value { stroke: var(--accent); }
+.hit { fill: transparent; stroke: none; }
+.hit:hover { fill: var(--accent); }
+.key { font-weight: 600; }
+.key::before { content: ""; display: inline-block; width: 14px; height: 0; border-top: 3px solid; margin-right: 6px; vertical-align: middle; }
+.key-invested { color: var(--muted); }
+.key-invested::before { border-top-style: dashed; }
+.key-value { color: var(--accent); }
+th.txt { text-align: left; }

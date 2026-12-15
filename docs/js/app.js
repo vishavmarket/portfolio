@@ -1,6 +1,6 @@
 import { encryptJSON, decryptJSON } from "./crypto.js";
 import { readWorkbook } from "./xlsx.js";
-import { buildLedger, migrate, mergeFundInfo } from "./importer.js";
+import { buildLedger, mergeSheetInfo, migrate, mergeFundInfo } from "./importer.js";
 import { rowsFromFile, matchTransactions, templateCSV } from "./csv.js";
 import * as gh from "./github.js";
 import {
@@ -37,7 +37,7 @@ function render() {
   const when = state.prices.updatedAt ? `Prices updated ${new Date(state.prices.updatedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : `Prices as saved in your sheet (${date(state.ledger.importedOn)})`;
   paint(app, html`<header><div><h1>Portfolio Tracker</h1><small>${when}</small></div>
       <div class="row">${button(state.busy ? "Fetching…" : "↻ Refresh", "refresh", "", "primary")}${installPrompt ? button("Install app", "install", "", "") : ""}${button("Settings", "settings", "", "")}${button("Lock", "lock", "", "")}</div></header>
-    <nav>${Object.keys(views).map((name) => html`<button class="${name === state.tab ? "on" : ""}" data-action="tab" data-id="${name}">${name}</button>`)}</nav>
+    <nav>${Object.keys(views).map((name) => html`<button class="${name === state.tab ? "on" : ""}${name === "Help" ? " help" : ""}" data-action="tab" data-id="${name}">${name}</button>`)}</nav>
     ${state.unsaved ? html`<div class="banner"><b>Not saved.</b> Add your GitHub token in Settings, or these changes are lost when the page closes.</div>` : ""}
     ${views[state.tab]()}`);
 }
@@ -161,7 +161,7 @@ const actions = {
       const cost = round(positive(v.price, "Price") + (v.charges || 0) / qty, 4);
       if (v.stopLoss && v.stopLoss >= cost) throw new Error("The stop loss should be below your buying price.");
       await change((l) => l.lots.push({
-        id: newId(), symbol: sym, name: v.name || l.lots.find((x) => x.symbol === sym)?.name || companyName(sym), qty, price: cost, buyDate: v.buyDate, broker: v.broker,
+        id: newId(), symbol: sym, name: v.name || l.lots.find((x) => x.symbol === sym)?.name || companyName(sym), qty, price: cost, charges: v.charges || 0, serial: null, buyDate: v.buyDate, broker: v.broker,
         remarks: "", tracked: v.tracked === "Yes", strategy: v.strategy, stopLoss: v.stopLoss, target: v.target, notes: v.notes,
       }));
       state.open.add(sym);
@@ -194,25 +194,45 @@ const actions = {
 
   "edit-lot": (id) => {
     const lot = state.ledger.lots.find((l) => l.id === id);
+    const charges = lot.charges || 0;
     askForm(`Edit ${lot.symbol}`, [
       { name: "symbol", label: "NSE symbol", value: lot.symbol }, dateField("buyDate", "Purchase date", lot.buyDate), numberField("qty", "Quantity", lot.qty),
-      numberField("price", "Cost per share", lot.price), { name: "broker", label: "Broker", value: lot.broker, optional: true, suggest: brokerNames().filter(Boolean) },
+      numberField("base", "Price per share before charges", round(lot.price - charges / lot.qty, 4)),
+      numberField("charges", "Total buy charges", charges, { optional: true, hint: "Brokerage, taxes and fees for this lot. Cost per share = price + charges ÷ quantity." }),
+      { name: "broker", label: "Broker", value: lot.broker, optional: true, suggest: brokerNames().filter(Boolean) },
+      numberField("serial", "Serial number", lot.serial ?? "", { optional: true, hint: "Same as in your sheet; used to sort." }),
       yesNo("tracked", "Track this pick", lot.tracked), { name: "strategy", label: "Strategy", value: lot.strategy, optional: true, suggest: strategies() },
       numberField("stopLoss", "Stop loss price", lot.stopLoss ?? "", { optional: true }), numberField("target", "Target price", lot.target ?? "", { optional: true }),
-      { name: "notes", label: "Notes", value: lot.notes || "", optional: true },
-    ], (v) => change((l) => Object.assign(l.lots.find((x) => x.id === id), { ...v, symbol: v.symbol.toUpperCase(), qty: positive(v.qty, "Quantity"), tracked: v.tracked === "Yes" })),
-    { remove: () => change((l) => { l.lots = l.lots.filter((x) => x.id !== id); }) });
+      { name: "remarks", label: "Remarks", value: lot.remarks || "", optional: true }, { name: "notes", label: "Why you bought", value: lot.notes || "", optional: true },
+    ], (v) => {
+      const qty = positive(v.qty, "Quantity");
+      const total = v.charges || 0;
+      const cost = round(positive(v.base, "Price") + total / qty, 4);
+      if (v.stopLoss && v.stopLoss >= cost) throw new Error("The stop loss should be below your buying price.");
+      const { base, ...rest } = v;
+      return change((l) => Object.assign(l.lots.find((x) => x.id === id), { ...rest, symbol: v.symbol.toUpperCase(), qty, price: cost, charges: total, serial: v.serial || null, tracked: v.tracked === "Yes" }));
+    }, { remove: () => change((l) => { l.lots = l.lots.filter((x) => x.id !== id); }) });
   },
 
   "edit-sale": (id) => {
     const sale = state.ledger.sales.find((s) => s.id === id);
+    const buyCharges = sale.buyCharges || 0, sellCharges = sale.sellCharges || 0;
     askForm(`Edit sale: ${sale.name}`, [
-      numberField("qty", "Quantity", sale.qty), numberField("buyPrice", "Cost per share", sale.buyPrice), numberField("sellPrice", "Net sale price per share", sale.sellPrice),
+      numberField("qty", "Quantity", sale.qty), numberField("buyBase", "Buy price per share before charges", round(sale.buyPrice - buyCharges / sale.qty, 4)),
+      numberField("buyCharges", "Total buy charges", buyCharges, { optional: true }),
+      numberField("sellBase", "Sell price per share before charges", round(sale.sellPrice + sellCharges / sale.qty, 4)), numberField("sellCharges", "Total sell charges", sellCharges, { optional: true, hint: "Brokerage, STT and other fees on the sale." }),
       dateField("buyDate", "Purchase date", sale.buyDate), dateField("sellDate", "Sale date", sale.sellDate), { name: "broker", label: "Broker", value: sale.broker, optional: true, suggest: brokerNames().filter(Boolean) },
+      numberField("serial", "Serial number", sale.serial ?? "", { optional: true }),
       { name: "taxClass", label: "Taxed as", options: [{ value: "equity", label: "Equity" }, { value: "other", label: "Other asset" }, { value: "slab", label: "Debt fund (slab rate)" }], value: sale.taxClass },
       yesNo("excluded", "Leave out of profit and tax", sale.excluded), { name: "note", label: "Note", value: sale.note, optional: true },
-    ], (v) => change((l) => Object.assign(l.sales.find((x) => x.id === id), { ...v, excluded: v.excluded === "Yes" })),
-    { remove: () => change((l) => { l.sales = l.sales.filter((x) => x.id !== id); }) });
+    ], (v) => {
+      const qty = positive(v.qty, "Quantity");
+      const { buyBase, sellBase, ...rest } = v;
+      return change((l) => Object.assign(l.sales.find((x) => x.id === id), {
+        ...rest, qty, buyCharges: v.buyCharges || 0, sellCharges: v.sellCharges || 0, serial: v.serial || null, excluded: v.excluded === "Yes",
+        buyPrice: round(positive(buyBase, "Buy price") + (v.buyCharges || 0) / qty, 4), sellPrice: round(positive(sellBase, "Sell price") - (v.sellCharges || 0) / qty, 4),
+      }));
+    }, { remove: () => change((l) => { l.sales = l.sales.filter((x) => x.id !== id); }) });
   },
 
   // Money put into or taken out of a trading account.
@@ -234,6 +254,29 @@ const actions = {
       toast("Saved.");
     }, old ? { remove: () => change((l) => { l.flows = l.flows.filter((f) => f.id !== id); }) } : {});
   },
+
+  goal: (id) => {
+    const old = id ? state.ledger.goals.find((g) => g.id === id) : null;
+    const thisYear = new Date().getFullYear();
+    askForm(old ? `Edit goal: ${old.name}` : "Add a goal", [
+      { name: "name", label: "Goal", value: old?.name || "", hint: "For example Education, Home or Retirement." },
+      numberField("year", "Target year", old?.year ?? thisYear + 10), numberField("amount", "Target amount (in that year's rupees)", old?.amount ?? ""),
+      numberField("sip", "SIP per month in the plan's first year", old?.sip ?? "", { hint: "The amount for the year entered below; it grows by the yearly increase." }),
+      numberField("sipStartYear", "First year of the SIP", old?.sipStartYear ?? thisYear), numberField("stepUp", "Yearly increase in SIP (%)", old?.stepUp ?? 10),
+      numberField("saved", "Already saved for this goal", old?.saved ?? 0, { optional: true }), numberField("age", "Age at the goal", old?.age ?? "", { optional: true }),
+      { name: "note", label: "Note", value: old?.note || "", optional: true },
+    ], async (v) => {
+      if (!v.name) throw new Error("Give the goal a name.");
+      if (!(v.year >= thisYear) || v.year > thisYear + 60) throw new Error("Enter a target year from this year onwards.");
+      const goal = { name: v.name, year: v.year, amount: positive(v.amount, "Target amount"), sip: v.sip || 0, sipStartYear: v.sipStartYear || thisYear, stepUp: v.stepUp || 0, saved: v.saved || 0, age: v.age || null, note: v.note };
+      await change((l) => { l.goals ||= []; if (old) Object.assign(l.goals.find((g) => g.id === id), goal); else l.goals.push({ id: newId(), ...goal }); });
+    }, old ? { remove: () => change((l) => { l.goals = l.goals.filter((g) => g.id !== id); }) } : {});
+  },
+
+  "goal-settings": () => askForm("Return and inflation for the goals", [
+    numberField("expectedReturn", "Expected return per year (%)", state.ledger.settings.expectedReturn), numberField("inflation", "Inflation per year (%)", state.ledger.settings.inflation),
+    numberField("monthlyExpense", "Monthly expenses today", state.ledger.settings.monthlyExpense ?? "", { optional: true }), numberField("sipTarget", "Monthly SIP target", state.ledger.settings.sipTarget ?? "", { optional: true }),
+  ], (v) => change((l) => { Object.assign(l.settings, { expectedReturn: v.expectedReturn, inflation: v.inflation, monthlyExpense: v.monthlyExpense || null, sipTarget: v.sipTarget || null }); })),
 
   classify: (symbol) => {
     const c = classOf(symbol);
@@ -331,12 +374,12 @@ const actions = {
     }, { ok: "Record" });
   },
 
-  "refresh-funds": () => askForm("Update fund details from your sheet", [{ name: "file", label: "Your sheet as .xlsx", type: "file", accept: ".xlsx" }], async (v) => {
+  "refresh-funds": () => askForm("Update from your sheet", [{ name: "file", label: "Your sheet as .xlsx", type: "file", accept: ".xlsx" }], async (v) => {
     const fresh = buildLedger(await readWorkbook(await v.file.arrayBuffer()));
-    let result;
-    await change((l) => { result = mergeFundInfo(l, fresh); });
-    toast(`Updated ${result.updated} funds${result.added ? `, added ${result.added} new` : ""}. Your own entries were kept.`);
-  }, { ok: "Update", intro: "Reads categories, SIP dates, 3 and 5 year returns and platforms. Funds with transactions keep their own figures." }),
+    let result, more;
+    await change((l) => { result = mergeFundInfo(l, fresh); more = mergeSheetInfo(l, fresh); });
+    toast(`Funds updated: ${result.updated}${result.added ? `, new ${result.added}` : ""}. Serial numbers: ${more.serials}. Charges: ${more.charges}.${more.goals ? ` Goals: ${more.goals}.` : ""} Your own entries were kept.`);
+  }, { ok: "Update", intro: "Reads fund details (categories, SIP dates, returns, platforms), serial numbers, charges and goals. Everything you typed on the site is kept; goals are read only if you have none." }),
 
   slab: () => askForm("Your income-tax slab rate", [numberField("slabRate", "Rate in %", state.ledger.settings.slabRate)], (v) => change((l) => { l.settings.slabRate = v.slabRate; })),
   "dismiss-notes": async () => { await change((l) => { l.importNotes = { unmatched: [], dateDiffers: [] }; }); render(); },
@@ -426,7 +469,7 @@ async function loadData() {
   // Sectors come from the file kept in the repository, not from the robot.
   const list = await loadClassification().catch(() => null);
   state.classes = list ? { stocks: list.stocks, file: list.file } : {};
-  for (const [file, key] of [["prices.enc", "prices"], ["strength.enc", "strength"], ["history.enc", "history"]]) {
+  for (const [file, key] of [["prices.enc", "prices"], ["strength.enc", "strength"], ["history.enc", "history"], ["curve.enc", "curve"]]) {
     const found = await gh.readFile(file).catch(() => null);
     if (!found) continue;
     try { state[key] = await decryptJSON(found.text, state.password); } catch { /* written with another password */ }
@@ -503,7 +546,7 @@ function review(ledger, replacing, password, token) {
       if (token) await keepToken(token);
       if (gh.hasToken()) state.sha = await gh.writeFile("ledger.enc", await encryptJSON(ledger, password), state.sha);
       else state.unsaved = true;
-      if (replacing) { ledger.flows = state.ledger.flows || []; ledger.classOverrides = state.ledger.classOverrides || {}; }
+      if (replacing) { ledger.flows = state.ledger.flows || []; ledger.classOverrides = state.ledger.classOverrides || {}; if (state.ledger.goals?.length) ledger.goals = state.ledger.goals; }
       state.ledger = ledger;
       state.tab = "Stocks";
       render();
