@@ -21,6 +21,14 @@ const otherRows = () => (state.ledger.other || []).map((o) => ({ o, s: otherStat
 const otherTotals = () => { const r = otherRows(); return { invested: sum(r, (x) => x.s.invested), value: sum(r, (x) => x.s.value), n: r.length }; };
 
 const rangePicker = () => select("chartRange", state.chartRange, [["1y", "Last year"], ["3y", "3 years"], ["all", "Everything"]]);
+// Search box above a table: type part of a name and only matching rows stay. The words are matched in any order.
+const hits = (query, ...fields) => {
+  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = fields.filter(Boolean).join(" ").toLowerCase();
+  return words.every((w) => hay.includes(w));
+};
+const searchBox = (key, placeholder, shown, total) => html`<span class="search"><input type="search" data-search="${key}" value="${state[key] || ""}" placeholder="${placeholder}" aria-label="${placeholder}" autocomplete="off">${state[key] ? html`<span class="note">${shown} of ${total} match</span>` : ""}</span>`;
 const brokerOnly = (value) => (value === "*" ? () => true : (b) => b === value);
 
 function stockChart(lots) {
@@ -159,6 +167,7 @@ function stocksView() {
     });
     return [main, ...detail];
   };
+  const found = groups.filter((g) => hits(state.stockSearch, g.symbol, g.list[0].name, companyName(g.symbol), g.sector));
   const dayPct = total.value - total.day ? total.day / (total.value - total.day) : null;
   const pick = state.pick;
   const act = (label, action) => html`<button class="small" data-action="${action}" data-id="${pick}" ${pick ? "" : raw("disabled")}>${label}</button>`;
@@ -169,7 +178,8 @@ function stocksView() {
       ${select("broker", state.broker, [["*", "All brokers"], ...brokerNames().map((b) => [b, brokerLabel(b)])])}
       <span class="sep"></span><label class="look">Work on ${select("pick", pick, [["", "Choose a stock…"], ...groups.slice().sort((a, b) => a.symbol.localeCompare(b.symbol)).map((g) => [g.symbol, `${g.symbol} · ${g.list[0].name || companyName(g.symbol)}`])])}</label>
       ${act("Buy more", "buy")}${act("Sell", "sell")}${act("Split / bonus", "corporate")}${act("Edit", "edit-stock")}${act("Edit sector", "classify")}</div></div>
-    <div class="card">${sortedTable({ id: "stocks", columns, items: groups, row, start: { col: 8, dir: -1 }, sticky: 2 })}
+    <div class="card"><div class="row">${searchBox("stockSearch", "Search a stock, company or sector…", found.length, groups.length)}</div>
+      ${sortedTable({ id: "stocks", columns, items: found, empty: "No stock matches your search.", row, start: { col: 8, dir: -1 }, sticky: 2 })}
       <p class="note">Choose a stock in the list above (or open its ▸ arrow) to buy more, sell, split, edit it or change its sector. Avg cost includes buying charges where they are recorded. Prices and costs are rounded to one decimal, quantities to whole numbers. A red stop loss means the price is at or below it.</p></div>`;
 }
 
@@ -391,6 +401,7 @@ function fundsView() {
   const platforms = Array.from(new Set(rows.map((r) => r.f.platform || ""))).sort();
   const shown = state.fundPlatform === "*" ? rows : rows.filter((r) => (r.f.platform || "") === state.fundPlatform);
   const totalValue = sum(shown, (r) => r.st.value) || 1;
+  const found = shown.filter((r) => hits(state.fundSearch, r.label, r.f.house, r.f.name, r.f.category, r.f.platform));
   const invested = sum(rows, (r) => r.st.invested);
   const value = sum(rows, (r) => r.st.value);
   const planned = sum(rows, (r) => r.f.plan || 0);
@@ -421,14 +432,15 @@ function fundsView() {
     ${dueCard(rows)}
     ${fundChart(state.ledger.funds)}
     <div class="card"><div class="row heading"><h2>My MF</h2>${select("fundPlatform", state.fundPlatform, [["*", "All platforms"], ...platforms.map((p) => [p, p || "Not set"])])}<span class="note">${shown.length} funds · ${money(sum(shown, (r) => r.st.value))}</span></div>
-      ${sortedTable({ id: "funds", columns, items: shown, row: fundRow, start: { col: 6, dir: -1 }, sticky: 1 })}</div>`;
+      <div class="row">${searchBox("fundSearch", "Search a fund, fund house, category or platform…", found.length, shown.length)}</div>
+      ${sortedTable({ id: "funds", columns, items: found, empty: "No fund matches your search.", row: fundRow, start: { col: 6, dir: -1 }, sticky: 1 })}</div>`;
 }
 
 // ---- Active SIPs: every running SIP, editable ----
 function sipsView() {
   const { rows, sips, sipTotal, target } = fundData();
   const platforms = Array.from(new Set(sips.map((s) => s.platform))).sort();
-  const shown = state.sipPlatform === "*" ? sips : sips.filter((s) => s.platform === state.sipPlatform);
+  const shown = (state.sipPlatform === "*" ? sips : sips.filter((s) => s.platform === state.sipPlatform)).filter((s) => hits(state.sipSearch, s.fund, s.category, s.platform));
   const upcoming = sips.filter((s) => s.next).sort((a, b) => a.next.localeCompare(b.next));
   const planned = sum(rows, (r) => r.f.plan || 0);
   const byDay = Array.from(groupBy(shown.filter((s) => s.day), (s) => s.day), ([day, list]) => ({ day, list, amount: sum(list, (s) => s.amount), next: nextSipDate(day) }));
@@ -436,7 +448,7 @@ function sipsView() {
     { h: "Day", v: (s) => s.day }, { h: "Fund", v: (s) => s.fund }, { h: "Platform", v: (s) => s.platform || "Not set" }, { h: "Category", v: (s) => s.category }, { h: "Amount", v: (s) => s.amount },
     { h: "Started", v: (s) => s.start || null }, { h: "Revised", v: (s) => s.revised || null }, { h: "Next date", v: (s) => s.next }, { h: "Running", v: (s) => (s.start ? monthsBetween(s.start) : null) }, { h: "" },
   ];
-  return html`<div class="row">${button("+ Add SIP", "add-sip", "", "primary")}${select("sipPlatform", state.sipPlatform, [["*", "All platforms"], ...platforms.map((p) => [p, p || "Not set"])])}</div>
+  return html`<div class="row">${button("+ Add SIP", "add-sip", "", "primary")}${select("sipPlatform", state.sipPlatform, [["*", "All platforms"], ...platforms.map((p) => [p, p || "Not set"])])}${searchBox("sipSearch", "Search a fund or category…", shown.length, sips.length)}</div>
     <div class="stats">${stat("Active SIPs", String(sips.length), `${new Set(sips.map((s) => s.fundId)).size} funds`)}${stat("Every month", money(sipTotal), target ? `Target ${money(target)}: ${sipTotal >= target ? `${money(sipTotal - target)} above` : `${money(target - sipTotal)} to add`}` : "")}
       ${stat("Next SIP", upcoming[0] ? date(upcoming[0].next) : "—", upcoming[0] ? `${money(upcoming[0].amount)} · ${upcoming[0].fund}` : "")}${stat("Planned SIP (future plan)", planned ? money(planned) : "—", "From the Future plan column of your sheet")}</div>
     ${dueCard(rows)}
@@ -495,7 +507,7 @@ function soldView() {
   const sales = allSales(state.ledger);
   const years = Array.from(new Set(sales.map((s) => financialYear(s.sellDate)))).sort().reverse();
   const brokers = Array.from(new Set(sales.map((s) => s.broker))).sort();
-  const list = sales.filter((s) => (!state.year || financialYear(s.sellDate) === state.year) && brokerOnly(state.soldBroker)(s.broker));
+  const list = sales.filter((s) => (!state.year || financialYear(s.sellDate) === state.year) && brokerOnly(state.soldBroker)(s.broker) && hits(state.soldSearch, s.name, s.symbol, s.strategy, s.note));
   const real = list.filter((s) => !s.excluded);
   const ret = (s) => (s.excluded ? null : (s.sellPrice - s.buyPrice) / s.buyPrice);
   const x = (s) => (s.excluded ? null : xirr(saleFlows([s])));
@@ -512,7 +524,7 @@ function soldView() {
   ];
   const foot = html`<tr class="sub"><td></td><td><b>Total</b> (${real.length} trades)</td><td></td><td></td><td></td><td></td><td></td><td></td><td><b>${money(totalBought)}</b></td><td><b>${money(totalReceived)}</b></td><td><b>${signed(sum(real, salePnl))}</b></td><td>${signed(totalBought ? sum(real, salePnl) / totalBought : null, percent)}</td><td>${rate(xirr(saleFlows(real)))}</td><td>${money(sum(real, charges))}</td><td></td><td></td></tr>`;
   return html`<div class="row">${select("year", state.year, [["", "All years"], ...years.map((y) => [y, `FY ${y}`])])}${select("soldBroker", state.soldBroker, [["*", "All brokers"], ...brokers.map((b) => [b, brokerLabel(b)])])}
-      <span class="note">${list.length} trades</span></div>
+      ${searchBox("soldSearch", "Search a sold stock…", list.length, sales.length)}<span class="note">${list.length} trades${state.soldSearch ? " (totals below follow the search)" : ""}</span></div>
     <div class="stats">${stat("Amount invested", money(totalBought), "Quantity × buy price")}${stat("Amount received", money(totalReceived), "Quantity × sell price, after charges")}${stat("Profit / loss", signed(sum(real, salePnl)), percent(totalBought ? sum(real, salePnl) / totalBought : null))}${stat("Charges paid", money(sum(real, charges)), "Buying and selling")}</div>
     <div class="card">${sortedTable({ id: "sold", columns, items: list, foot, start: { col: 6, dir: -1 }, sticky: 2,
       row: (s) => html`<tr><td>${s.serial ?? "—"}</td><td class="wrap">${s.name}<small>${s.note || s.strategy}</small></td><td>${whole0(s.qty)}</td><td>${price1(s.buyPrice)}</td><td>${price1(s.sellPrice)}</td><td>${date(s.buyDate)}</td><td>${date(s.sellDate)}</td>

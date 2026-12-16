@@ -7,8 +7,16 @@ const text = (v) => (v === undefined || v === null ? "" : String(v).trim());
 // Serial numbers can carry a letter, like "43a", when a row was added later.
 export const serialNo = (v) => {
   if (num(v) !== null) return v;
-  const t = text(v);
-  return /^\d+(\.0+)?$/.test(t) ? Number(t) : /^\d+[A-Za-z]{1,3}$/.test(t) ? t : null;
+  const m = /^(?:no\.?|#|sr\.?)?\s*(\d+)(?:\.0+)?\s*([A-Za-z]{0,3})$/i.exec(text(v));
+  return m ? (m[2] ? `${m[1]}${m[2]}` : Number(m[1])) : null;
+};
+// The serial number is normally in column A; if a heading like "S. No." sits in another column of the first rows, that column is used.
+const serialColumn = (sheet) => {
+  for (const [row, cells] of sheet || []) {
+    if (row > 5) continue;
+    for (const [col, value] of Object.entries(cells)) if (typeof value === "string" && /^\s*(s\.?\s*no|sr\.?\s*no|serial)/i.test(value)) return col;
+  }
+  return "A";
 };
 export const sheetDate = (v) =>
   num(v) === null ? "" : new Date(Date.UTC(1899, 11, 30) + Math.floor(v) * 86400000).toISOString().slice(0, 10);
@@ -26,13 +34,16 @@ export function buildLedger(sheets) {
     if (!brokers.has(clean.toLowerCase())) brokers.set(clean.toLowerCase(), clean);
     return brokers.get(clean.toLowerCase());
   };
+  const stockSerial = serialColumn(sheets["Stock Portfolio"]);
+  const pickSerial = serialColumn(sheets["Portfolio"]);
+  const soldSerial = serialColumn(sheets["Sold"]);
   const lots = [];
   const quotes = {};
   for (const [row, c] of need(sheets, "Stock Portfolio")) {
     if (row < 4 || !c.B || !num(c.L)) continue;
     const symbol = symbolOf(c.B);
     lots.push({
-      id: newId(), symbol, name: text(c.C), qty: c.L, price: Math.abs(num(c.D) ?? 0), charges: 0, serial: serialNo(c.A),
+      id: newId(), symbol, name: text(c.C), qty: c.L, price: Math.abs(num(c.D) ?? 0), charges: 0, serial: serialNo(c[stockSerial]),
       buyDate: sheetDate(c.Q), broker: canon(c.S), remarks: text(c.T), tracked: false, strategy: "", stopLoss: null, target: null, notes: "",
     });
     if (num(c.E) !== null) {
@@ -58,7 +69,7 @@ export function buildLedger(sheets) {
       unmatched.push({ symbol, qty: c.N, date, price });
       continue;
     }
-    Object.assign(lot, { tracked: true, strategy: text(c.T), stopLoss: num(c.M), pserial: serialNo(c.A) });
+    Object.assign(lot, { tracked: true, strategy: text(c.T), stopLoss: num(c.M), pserial: serialNo(c[pickSerial]) });
     // The Portfolio tab knows the real buying charges: cost per share then includes them.
     const charges = num(c.W) ?? 0;
     if (charges > 0 && num(c.E) !== null) Object.assign(lot, { charges, price: Math.abs(c.E) });
@@ -72,7 +83,7 @@ export function buildLedger(sheets) {
     const buyPrice = Math.abs(num(c.D) ?? num(c.C) ?? 0);
     const sellPrice = num(c.E) ?? num(c.F) ?? 0;
     sales.push({
-      id: newId(), symbol: "", name: text(c.B), qty: c.G, serial: serialNo(c.A),
+      id: newId(), symbol: "", name: text(c.B), qty: c.G, serial: serialNo(c[soldSerial]),
       buyCharges: round(Math.max(0, (buyPrice - rawBuy) * c.G), 2), sellCharges: round(Math.max(0, ((num(c.F) ?? sellPrice) - sellPrice) * c.G), 2),
       buyPrice, sellPrice,
       buyDate: sheetDate(c.O), sellDate: sheetDate(c.P), broker: canon(c.Q), strategy: text(c.R),
@@ -176,7 +187,7 @@ export function mergeFundInfo(ledger, fresh) {
 // Reads serial numbers, buying and selling charges and goals from a sheet. Everything typed on the site is kept.
 // Lots are matched from the most exact clue (symbol, date and quantity) to looser ones, so a changed quantity or date still finds its row.
 export function mergeSheetInfo(ledger, fresh) {
-  const result = { serials: 0, charges: 0, goals: 0, lots: ledger.lots.length, unmatched: 0 };
+  const result = { serials: 0, charges: 0, goals: 0, lots: ledger.lots.length, unmatched: 0, sheetLots: fresh.lots.length, sheetSerials: fresh.lots.filter((l) => l.serial !== null).length, sheetSales: fresh.sales.length, sheetSaleSerials: fresh.sales.filter((x) => x.serial !== null).length, missing: [] };
   const pool = [...fresh.lots];
   const done = new Set();
   const give = (lot, f, sameQty) => {
@@ -205,6 +216,7 @@ export function mergeSheetInfo(ledger, fresh) {
     for (const lot of mine) if (!done.has(lot) && first.length) { lot.serial = first[0]; result.serials++; done.add(lot); }
   }
   result.unmatched = ledger.lots.filter((l) => !done.has(l)).length;
+  result.missing = Array.from(new Set(ledger.lots.filter((l) => !done.has(l)).map((l) => l.symbol)));
   const salePool = [...fresh.sales];
   const saleClues = [(s) => `${s.name}|${s.buyDate}|${s.sellDate}|${s.qty}`, (s) => `${s.name}|${s.sellDate}|${s.qty}`, (s) => `${s.name}|${s.buyDate}|${s.sellDate}`];
   const soldDone = new Set();
