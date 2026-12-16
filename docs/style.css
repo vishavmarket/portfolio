@@ -157,3 +157,7 @@ tr.picked td { background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
 .card.actions .look select { max-width: 230px; }
 .sticky tr.picked td:first-child, .sticky-2 tr.picked td:nth-child(2) { background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
 .sticky-2 tr.alert td:nth-child(2) { background: var(--warn); }
+
+/* Search boxes above tables */
+.search { display: inline-flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.search input { width: min(320px, 100%); padding: .45rem .7rem; border: 1px solid var(--line, #cfd6dd); border-radius: 8px; font: inherit; background: var(--card, #fff); color: inherit; }

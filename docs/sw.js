@@ -1,5 +1,5 @@
 // Keeps the page itself available offline. Your data is never stored here: it is fetched fresh, encrypted, from GitHub.
-const CACHE = "portfolio-shell-v5";
+const CACHE = "portfolio-shell-v6";
 const SHELL = ["./", "index.html", "style.css", "manifest.webmanifest", "icons/icon-192.png",
   "js/app.js", "js/calc.js", "js/classes.js", "js/crypto.js", "js/curve.js", "js/goals.js", "js/other.js", "js/csv.js", "js/github.js", "js/importer.js", "js/state.js", "js/ui.js", "js/views.js", "js/xlsx.js"];
 

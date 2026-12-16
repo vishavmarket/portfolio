@@ -449,8 +449,23 @@ const actions = {
     const fresh = buildLedger(await readWorkbook(await v.file.arrayBuffer()));
     let result, more;
     await change((l) => { result = mergeFundInfo(l, fresh); more = mergeSheetInfo(l, fresh); });
-    toast(`Funds updated: ${result.updated}${result.added ? `, new ${result.added}` : ""}. Serial numbers set on ${more.serials} entries${more.unmatched ? ` (${more.unmatched} of ${more.lots} stock lots had no match in the sheet)` : ""}. Charges: ${more.charges}.${more.goals ? ` Goals: ${more.goals}.` : ""} Your own entries were kept.`);
-  }, { ok: "Update", intro: "Reads fund details (categories, SIP dates, returns, platforms), serial numbers, charges and goals. Everything you typed on the site is kept; goals are read only if you have none." }),
+    // Show what was read, on the page, instead of a message that disappears.
+    const lots = state.ledger.lots;
+    const withSerial = lots.filter((l) => l.serial !== null && l.serial !== undefined).length;
+    const saved = !state.unsaved;
+    paint(dialog, html`<div><h2>Sheet read</h2>
+      <p class="${saved ? "" : "flag"}"><b>${saved ? "Saved." : "NOT saved: add your GitHub token in Settings, otherwise this is lost when you close the page."}</b></p>
+      <ul>
+        <li>Stock rows in the sheet: <b>${more.sheetLots}</b>. Serial numbers found in the first column: <b>${more.sheetSerials}</b>.</li>
+        <li>Your stock lots on the site: <b>${lots.length}</b>. With a serial number now: <b>${withSerial}</b>${more.missing.length ? html`. Not found in the sheet: ${more.missing.slice(0, 15).join(", ")}${more.missing.length > 15 ? "…" : ""}` : ""}.</li>
+        <li>Sold rows in the sheet: <b>${more.sheetSales}</b>, with a serial number: <b>${more.sheetSaleSerials}</b>.</li>
+        <li>Funds updated: <b>${result.updated}</b>${result.added ? `, new ${result.added}` : ""}. Charges filled in: <b>${more.charges}</b>.${more.goals ? html` Goals read: <b>${more.goals}</b>.` : ""}</li>
+      </ul>
+      ${more.sheetSerials === 0 ? html`<p class="flag">No serial numbers were found in the “Stock Portfolio” tab of this file. Make sure you chose the latest file (download it again from Google Sheets) and that the numbers are in the first column, under a heading such as “S. No.”.</p>` : ""}
+      <p class="note">Your own entries on the site were kept.</p>
+      <div class="row"><button class="primary" data-close-report>Close</button></div></div>`);
+    dialog.querySelector("[data-close-report]").addEventListener("click", () => dialog.close());
+  }, { ok: "Update", keepOpen: true, intro: "Reads fund details (categories, SIP dates, returns, platforms), serial numbers, charges and goals. Everything you typed on the site is kept; goals are read only if you have none." }),
 
   slab: () => askForm("Your income-tax slab rate", [numberField("slabRate", "Rate in %", state.ledger.settings.slabRate)], (v) => change((l) => { l.settings.slabRate = v.slabRate; })),
   "dismiss-notes": async () => { await change((l) => { l.importNotes = { unmatched: [], dateDiffers: [] }; }); render(); },
@@ -523,6 +538,17 @@ function pickScheme(id, found) {
 app.addEventListener("click", (event) => {
   const target = event.target.closest("[data-action]");
   if (target) actions[target.dataset.action]?.(target.dataset.id);
+});
+// Search boxes above the tables: filter as you type, and keep the cursor where it was.
+app.addEventListener("input", (event) => {
+  const key = event.target.dataset.search;
+  if (!key) return;
+  const at = event.target.selectionStart;
+  state[key] = event.target.value;
+  render();
+  const box = app.querySelector(`[data-search="${key}"]`);
+  box?.focus();
+  box?.setSelectionRange(at, at);
 });
 app.addEventListener("change", (event) => {
   const key = event.target.dataset.change;
