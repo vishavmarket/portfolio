@@ -50,6 +50,15 @@ hooks.render = render;
 const dateField = (name, label, value = today(), extra = {}) => ({ name, label, type: "date", value, ...extra });
 const numberField = (name, label, value, extra = {}) => ({ name, label, type: "number", value, ...extra });
 const yesNo = (name, label, value) => ({ name, label, value: value ? "Yes" : "No", options: ["No", "Yes"] });
+// A price can be given as the price before charges plus the total charges, or typed directly as the price after charges.
+// If the "after charges" box was changed, that price wins and the charges are the difference.
+function priceWithCharges(side, v, key, firstAfter, qty, label) {
+  const sign = side === "buy" ? 1 : -1;
+  const base = v[key.base], total = v[key.charges] || 0, after = v[key.after];
+  if (after !== null && Math.abs(after - firstAfter) > 0.00005) return { price: round(positive(after, label), 4), charges: Math.max(0, round(sign * (after - (base ?? after)) * qty, 2)) };
+  return { price: round(positive(base, label) + (sign * total) / qty, 4), charges: total };
+}
+const afterNote = "Or type the price per share after charges here; the charges are then worked out for you.";
 const positive = (v, label) => { if (!(v > 0)) throw new Error(`${label} must be more than zero.`); return v; };
 const notFuture = (d, label) => { if (!d) throw new Error(`Choose the ${label.toLowerCase()}.`); if (d > today()) throw new Error(`${label} cannot be in the future.`); return d; };
 const fundOf = (id) => state.ledger.funds.find((f) => f.id === id);
@@ -215,6 +224,7 @@ const actions = {
       { name: "symbol", label: "NSE symbol", value: lot.symbol }, dateField("buyDate", "Purchase date", lot.buyDate), numberField("qty", "Quantity", lot.qty),
       numberField("base", "Price per share before charges", round(lot.price - charges / lot.qty, 4)),
       numberField("charges", "Total buy charges", charges, { optional: true, hint: "Brokerage, taxes and fees for this lot. Cost per share = price + charges ÷ quantity." }),
+      numberField("after", "Price per share after charges", round(lot.price, 4), { optional: true, hint: afterNote }),
       { name: "broker", label: "Broker", value: lot.broker, optional: true, suggest: brokerNames().filter(Boolean) },
       { name: "serial", label: "Serial number", value: lot.serial ?? "", optional: true, hint: "Same as in your sheet (for example 12 or 12a); used to sort." },
       { name: "strategy", label: "Strategy", value: lot.strategy, optional: true, suggest: strategies() },
@@ -222,10 +232,9 @@ const actions = {
       { name: "remarks", label: "Remarks", value: lot.remarks || "", optional: true }, { name: "notes", label: "Why you bought", value: lot.notes || "", optional: true },
     ], (v) => {
       const qty = positive(v.qty, "Quantity");
-      const total = v.charges || 0;
-      const cost = round(positive(v.base, "Price") + total / qty, 4);
+      const { price: cost, charges: total } = priceWithCharges("buy", v, { base: "base", charges: "charges", after: "after" }, round(lot.price, 4), qty, "Price");
       if (v.stopLoss && v.stopLoss >= cost) throw new Error("The stop loss should be below your buying price.");
-      const { base, ...rest } = v;
+      const { base, after, ...rest } = v;
       return change((l) => Object.assign(l.lots.find((x) => x.id === id), { ...rest, symbol: v.symbol.toUpperCase(), qty, price: cost, charges: total, serial: serialNo(v.serial) }));
     }, { remove: () => change((l) => { l.lots = l.lots.filter((x) => x.id !== id); }) });
   },
@@ -235,18 +244,20 @@ const actions = {
     const buyCharges = sale.buyCharges || 0, sellCharges = sale.sellCharges || 0;
     askForm(`Edit sale: ${sale.name}`, [
       numberField("qty", "Quantity", sale.qty), numberField("buyBase", "Buy price per share before charges", round(sale.buyPrice - buyCharges / sale.qty, 4)),
-      numberField("buyCharges", "Total buy charges", buyCharges, { optional: true }),
+      numberField("buyCharges", "Total buy charges", buyCharges, { optional: true }), numberField("buyAfter", "Buy price per share after charges", round(sale.buyPrice, 4), { optional: true, hint: afterNote }),
       numberField("sellBase", "Sell price per share before charges", round(sale.sellPrice + sellCharges / sale.qty, 4)), numberField("sellCharges", "Total sell charges", sellCharges, { optional: true, hint: "Brokerage, STT and other fees on the sale." }),
+      numberField("sellAfter", "Sell price per share after charges", round(sale.sellPrice, 4), { optional: true, hint: `${afterNote} This is what you actually receive per share.` }),
       dateField("buyDate", "Purchase date", sale.buyDate), dateField("sellDate", "Sale date", sale.sellDate), { name: "broker", label: "Broker", value: sale.broker, optional: true, suggest: brokerNames().filter(Boolean) },
       { name: "serial", label: "Serial number", value: sale.serial ?? "", optional: true },
       { name: "taxClass", label: "Taxed as", options: [{ value: "equity", label: "Equity" }, { value: "other", label: "Other asset" }, { value: "slab", label: "Debt fund (slab rate)" }], value: sale.taxClass },
       yesNo("excluded", "Leave out of profit and tax", sale.excluded), { name: "note", label: "Note", value: sale.note, optional: true },
     ], (v) => {
       const qty = positive(v.qty, "Quantity");
-      const { buyBase, sellBase, ...rest } = v;
+      const buy = priceWithCharges("buy", v, { base: "buyBase", charges: "buyCharges", after: "buyAfter" }, round(sale.buyPrice, 4), qty, "Buy price");
+      const sell = priceWithCharges("sell", v, { base: "sellBase", charges: "sellCharges", after: "sellAfter" }, round(sale.sellPrice, 4), qty, "Sell price");
+      const { buyBase, sellBase, buyAfter, sellAfter, ...rest } = v;
       return change((l) => Object.assign(l.sales.find((x) => x.id === id), {
-        ...rest, qty, buyCharges: v.buyCharges || 0, sellCharges: v.sellCharges || 0, serial: serialNo(v.serial), excluded: v.excluded === "Yes",
-        buyPrice: round(positive(buyBase, "Buy price") + (v.buyCharges || 0) / qty, 4), sellPrice: round(positive(sellBase, "Sell price") - (v.sellCharges || 0) / qty, 4),
+        ...rest, qty, buyCharges: buy.charges, sellCharges: sell.charges, serial: serialNo(v.serial), excluded: v.excluded === "Yes", buyPrice: buy.price, sellPrice: sell.price,
       }));
     }, { remove: () => change((l) => { l.sales = l.sales.filter((x) => x.id !== id); }) });
   },
