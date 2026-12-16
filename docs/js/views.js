@@ -500,18 +500,25 @@ function soldView() {
   const ret = (s) => (s.excluded ? null : (s.sellPrice - s.buyPrice) / s.buyPrice);
   const x = (s) => (s.excluded ? null : xirr(saleFlows([s])));
   const charges = (s) => (s.buyCharges || 0) + (s.sellCharges || 0);
+  const bought = (s) => (s.excluded ? null : s.qty * s.buyPrice);
+  const received = (s) => (s.excluded ? null : s.qty * s.sellPrice);
+  const totalBought = sum(real, (s) => s.qty * s.buyPrice);
+  const totalReceived = sum(real, (s) => s.qty * s.sellPrice);
   const columns = [
-    { h: "Name", v: (s) => s.name }, { h: "No.", asc: true, v: (s) => serialKey(s.serial) }, { h: "Qty", v: (s) => s.qty }, { h: "Buy", v: (s) => s.buyPrice }, { h: "Sell", v: (s) => s.sellPrice }, { h: "Bought", v: (s) => s.buyDate }, { h: "Sold", v: (s) => s.sellDate },
-    { h: "Term", v: (s) => (isLongTerm(s.buyDate, s.sellDate) ? "Long" : "Short") }, { h: "Profit", v: (s) => (s.excluded ? null : salePnl(s)) }, { h: "Return", v: ret }, { h: "XIRR", v: x }, { h: "Charges", v: charges }, { h: "Broker", v: (s) => s.broker }, { h: "" },
+    { h: "No.", asc: true, v: (s) => serialKey(s.serial) }, { h: "Name", v: (s) => s.name }, { h: "Qty", v: (s) => s.qty }, { h: "Buy", v: (s) => s.buyPrice, tip: "Per share, after charges where recorded" }, { h: "Sell", v: (s) => s.sellPrice, tip: "Per share, after charges where recorded" },
+    { h: "Bought", v: (s) => s.buyDate }, { h: "Sold", v: (s) => s.sellDate }, { h: "Term", v: (s) => (isLongTerm(s.buyDate, s.sellDate) ? "Long" : "Short") },
+    { h: "Amount invested", v: bought, tip: "Quantity × buy price" }, { h: "Amount received", v: received, tip: "Quantity × sell price: what you get in your account after selling charges" },
+    { h: "Profit / loss", v: (s) => (s.excluded ? null : salePnl(s)) }, { h: "Return", v: ret }, { h: "XIRR", v: x }, { h: "Charges", v: charges }, { h: "Broker", v: (s) => s.broker }, { h: "" },
   ];
-  const foot = html`<tr class="sub"><td><b>Total</b> (${real.length} trades)</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td>${signed(sum(real, salePnl))}</td><td>${signed(sum(real, (s) => s.buyPrice * s.qty) ? sum(real, salePnl) / sum(real, (s) => s.buyPrice * s.qty) : null, percent)}</td><td>${rate(xirr(saleFlows(real)))}</td><td>${money(sum(real, charges))}</td><td></td><td></td></tr>`;
+  const foot = html`<tr class="sub"><td></td><td><b>Total</b> (${real.length} trades)</td><td></td><td></td><td></td><td></td><td></td><td></td><td><b>${money(totalBought)}</b></td><td><b>${money(totalReceived)}</b></td><td><b>${signed(sum(real, salePnl))}</b></td><td>${signed(totalBought ? sum(real, salePnl) / totalBought : null, percent)}</td><td>${rate(xirr(saleFlows(real)))}</td><td>${money(sum(real, charges))}</td><td></td><td></td></tr>`;
   return html`<div class="row">${select("year", state.year, [["", "All years"], ...years.map((y) => [y, `FY ${y}`])])}${select("soldBroker", state.soldBroker, [["*", "All brokers"], ...brokers.map((b) => [b, brokerLabel(b)])])}
-      <span class="note">${list.length} trades · profit ${signed(sum(list, salePnl))}</span></div>
-    <div class="card">${sortedTable({ id: "sold", columns, items: list, foot, start: { col: 6, dir: -1 },
-      row: (s) => html`<tr><td class="wrap">${s.name}<small>${s.note || s.strategy}</small></td><td>${s.serial ?? "—"}</td><td>${price(s.qty)}</td><td>${price(s.buyPrice)}</td><td>${price(s.sellPrice)}</td><td>${date(s.buyDate)}</td><td>${date(s.sellDate)}</td>
-        <td>${isLongTerm(s.buyDate, s.sellDate) ? "Long" : "Short"}</td><td>${s.excluded ? "Not counted" : signed(salePnl(s))}</td><td>${s.excluded ? "—" : signed(ret(s), percent)}</td><td>${s.excluded ? "—" : rate(x(s))}</td>
+      <span class="note">${list.length} trades</span></div>
+    <div class="stats">${stat("Amount invested", money(totalBought), "Quantity × buy price")}${stat("Amount received", money(totalReceived), "Quantity × sell price, after charges")}${stat("Profit / loss", signed(sum(real, salePnl)), percent(totalBought ? sum(real, salePnl) / totalBought : null))}${stat("Charges paid", money(sum(real, charges)), "Buying and selling")}</div>
+    <div class="card">${sortedTable({ id: "sold", columns, items: list, foot, start: { col: 6, dir: -1 }, sticky: 2,
+      row: (s) => html`<tr><td>${s.serial ?? "—"}</td><td class="wrap">${s.name}<small>${s.note || s.strategy}</small></td><td>${whole0(s.qty)}</td><td>${price1(s.buyPrice)}</td><td>${price1(s.sellPrice)}</td><td>${date(s.buyDate)}</td><td>${date(s.sellDate)}</td>
+        <td>${isLongTerm(s.buyDate, s.sellDate) ? "Long" : "Short"}</td><td>${s.excluded ? "—" : money(bought(s))}</td><td>${s.excluded ? "—" : money(received(s))}</td><td>${s.excluded ? "Not counted" : signed(salePnl(s))}</td><td>${s.excluded ? "—" : signed(ret(s), percent)}</td><td>${s.excluded ? "—" : rate(x(s))}</td>
         <td>${charges(s) ? money(charges(s)) : "—"}</td><td>${brokerLabel(s.broker)}</td><td>${s.fund ? "" : button("Edit", "edit-sale", s.id)}</td></tr>` })}
-      <p class="note">Buy and Sell prices already include charges where they are recorded. Press Edit on a trade to add or change charges.</p></div>
+      <p class="note">Buy and Sell prices are per share and already include charges where they are recorded. Amount received is quantity × sell price. Press Edit on a trade to change charges, or to type the price after charges directly.</p></div>
     ${bars("Profit by broker", Array.from(groupBy(list, (s) => s.broker), ([k, v]) => [brokerLabel(k), sum(v, salePnl)]))}`;
 }
 
