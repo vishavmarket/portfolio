@@ -26,7 +26,7 @@ The website is in `docs/`. Holdings and prices are stored encrypted on the `data
 
 ## Features added later
 
-- Tabs: Stocks (all your shares combined, with a summary header and serial numbers), Total (shares and funds together), Portfolio (the picks of your sheet's Portfolio tab), Strength, Sectors, Platforms, Mutual Funds (with the summary tables of your sheet), Goals, Sold, Tax (profit by financial year, short and long term, by broker), Help.
+- Menu: Stocks (My stocks, Chart, Strength, Sectors, Ledger, Platform summary, Sold), Mutual Funds (My MF, Active SIPs, Summary), Additional investments, Total investments, Goals, Tax (Total, Stocks, Mutual funds), Help. Tax sets losses against gains by the Income-tax rules and shows short-term tax, long-term tax, cess and the total.
 - Edit any stock lot, sale or sector, including charges, remarks, stop loss and serial number. Charts of money invested against value for shares and funds. Goals with target year and the SIP needed.
 - Every table heading sorts when clicked (click again to reverse). Every share has a TradingView chart link.
 - **Platforms** tab: record money added to or taken out of each trading account. It then shows cash left, account value, profit, return on money added and XIRR per account, plus booked profit by year.

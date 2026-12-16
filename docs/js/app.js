@@ -146,7 +146,14 @@ const actions = {
     render();
   },
   group: (name) => { const group = menu.find((g) => g.name === name); state.tab = state.lastTab[name] || group.tabs[0][0]; render(); },
-  toggle: (id) => { state.open.has(id) ? state.open.delete(id) : state.open.add(id); render(); },
+  toggle: (id) => { if (state.open.has(id)) state.open.delete(id); else { state.open.add(id); state.pick = id; } render(); },
+  "edit-stock": (symbol) => {
+    const list = state.ledger.lots.filter((l) => l.symbol === symbol);
+    if (list.length === 1) return actions["edit-lot"](list[0].id);
+    state.open.add(symbol);
+    render();
+    toast(`${symbol} has ${list.length} lots. Press Edit next to the lot you want to change.`);
+  },
   sort: (id) => { const [table, col] = id.split("|"); sortBy(table, Number(col)); render(); },
   lock: () => location.reload(),
   install: async () => { const p = installPrompt; installPrompt = null; await p.prompt(); render(); },
@@ -161,7 +168,7 @@ const actions = {
       { name: "broker", label: "Broker", value: same?.broker ?? (brokerNames().at(-1) || ""), suggest: brokerNames().filter(Boolean) },
       { name: "strategy", label: "Strategy", value: same?.strategy || "", optional: true, suggest: strategies(), hint: "For example Momentum or Long term." },
       numberField("stopLoss", "Stop loss price", "", { optional: true }), numberField("target", "Target price", "", { optional: true }),
-      { name: "notes", label: "Why you bought", optional: true }, yesNo("tracked", "Track this pick separately", false),
+      { name: "notes", label: "Why you bought", optional: true },
     ], async (v) => {
       const sym = v.symbol.toUpperCase().replace(/^(NSE|BOM):/, "");
       if (!/^[A-Z0-9&-]{1,20}$/.test(sym)) throw new Error("Enter the NSE symbol, like TCS.");
@@ -171,7 +178,7 @@ const actions = {
       if (v.stopLoss && v.stopLoss >= cost) throw new Error("The stop loss should be below your buying price.");
       await change((l) => l.lots.push({
         id: newId(), symbol: sym, name: v.name || l.lots.find((x) => x.symbol === sym)?.name || companyName(sym), qty, price: cost, charges: v.charges || 0, serial: null, buyDate: v.buyDate, broker: v.broker,
-        remarks: "", tracked: v.tracked === "Yes", strategy: v.strategy, stopLoss: v.stopLoss, target: v.target, notes: v.notes,
+        remarks: "", strategy: v.strategy, stopLoss: v.stopLoss, target: v.target, notes: v.notes,
       }));
       state.open.add(sym);
       toast(`Added ${qty} ${sym}. Press Refresh to fetch its price and sector.`);
@@ -210,7 +217,7 @@ const actions = {
       numberField("charges", "Total buy charges", charges, { optional: true, hint: "Brokerage, taxes and fees for this lot. Cost per share = price + charges ÷ quantity." }),
       { name: "broker", label: "Broker", value: lot.broker, optional: true, suggest: brokerNames().filter(Boolean) },
       { name: "serial", label: "Serial number", value: lot.serial ?? "", optional: true, hint: "Same as in your sheet (for example 12 or 12a); used to sort." },
-      yesNo("tracked", "Track this pick", lot.tracked), { name: "strategy", label: "Strategy", value: lot.strategy, optional: true, suggest: strategies() },
+      { name: "strategy", label: "Strategy", value: lot.strategy, optional: true, suggest: strategies() },
       numberField("stopLoss", "Stop loss price", lot.stopLoss ?? "", { optional: true }), numberField("target", "Target price", lot.target ?? "", { optional: true }),
       { name: "remarks", label: "Remarks", value: lot.remarks || "", optional: true }, { name: "notes", label: "Why you bought", value: lot.notes || "", optional: true },
     ], (v) => {
@@ -219,7 +226,7 @@ const actions = {
       const cost = round(positive(v.base, "Price") + total / qty, 4);
       if (v.stopLoss && v.stopLoss >= cost) throw new Error("The stop loss should be below your buying price.");
       const { base, ...rest } = v;
-      return change((l) => Object.assign(l.lots.find((x) => x.id === id), { ...rest, symbol: v.symbol.toUpperCase(), qty, price: cost, charges: total, serial: serialNo(v.serial), tracked: v.tracked === "Yes" }));
+      return change((l) => Object.assign(l.lots.find((x) => x.id === id), { ...rest, symbol: v.symbol.toUpperCase(), qty, price: cost, charges: total, serial: serialNo(v.serial) }));
     }, { remove: () => change((l) => { l.lots = l.lots.filter((x) => x.id !== id); }) });
   },
 
@@ -592,7 +599,7 @@ function review(ledger, replacing, password, token) {
   const check = (label, here, there) => html`<tr><td>${label}</td><td>${money(here)}</td><td>${money(there)}</td><td>${there !== null && Math.abs(here - there) < 1 ? "✓" : "Differs"}</td></tr>`;
   const saving = token || (replacing && gh.hasToken());
   paint(app, html`<div class="card gate"><h1>Check before saving</h1>
-    <p>${ledger.lots.length} purchase lots (${ledger.lots.filter((l) => l.tracked).length} tracked), ${ledger.sales.length} sold trades, ${ledger.funds.length} mutual funds.</p>
+    <p>${ledger.lots.length} purchase lots, ${ledger.sales.length} sold trades, ${ledger.funds.length} mutual funds.</p>
     <table><thead><tr><th>Stocks</th><th>Website</th><th>Your sheet</th><th></th></tr></thead><tbody>${check("Invested", mine.invested, sheet.invested)}${check("Value", mine.value, sheet.value)}</tbody></table>
     <p class="error" hidden></p><div class="row"><button class="primary" data-save>${saving ? "Encrypt and save" : "Open without saving"}</button><button data-back>Back</button></div></div>`);
   app.querySelector("[data-back]").addEventListener("click", () => setup(replacing));

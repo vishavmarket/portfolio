@@ -143,3 +143,17 @@ nav.sub button.on { background: var(--accent); border-color: var(--accent); colo
 }
 td.acts { white-space: normal; min-width: 150px; max-width: 190px; text-align: left; }
 .acts button { margin: 1px 2px 1px 0; }
+
+/* ---- Phase 5: a table that fits the screen, and one row of buttons for the chosen stock ---- */
+.sticky-2 th, .sticky-2 td { padding: 6px 6px; font-size: 13px; }
+.sticky-2 th { white-space: normal; vertical-align: bottom; line-height: 1.25; }
+.sticky-2 .sorter { white-space: normal; text-align: right; }
+.sticky-2 th.txt .sorter { text-align: left; }
+.sticky-2 td.wrap { min-width: 110px; max-width: 200px; }
+.sticky-2 td:nth-child(2) { min-width: 150px; }
+tr.picked td { background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
+.card.actions { padding: 10px 14px; }
+.sep { flex: 1 1 8px; }
+.card.actions .look select { max-width: 230px; }
+.sticky tr.picked td:first-child, .sticky-2 tr.picked td:nth-child(2) { background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
+.sticky-2 tr.alert td:nth-child(2) { background: var(--warn); }
