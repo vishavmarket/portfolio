@@ -92,12 +92,13 @@ export function sellShares(ledger, { symbol, broker, qty, price, date, charges =
   const net = price - charges / qty;
   let left = qty;
   const created = [];
+  let serial = nextSerial(ledger.sales);   // sold trades continue the numbering of the sold list
   for (const lot of lots) {
     if (left <= 1e-9) break;
     const take = Math.min(left, lot.qty);
     const buyCharges = round((lot.charges || 0) * (take / lot.qty), 4);
     created.push({
-      id: newId(), symbol, name: lot.name || symbol, qty: take, buyPrice: lot.price, sellPrice: net, buyCharges, sellCharges: round(charges * (take / qty), 4), serial: lot.serial ?? null,
+      id: newId(), symbol, name: lot.name || symbol, qty: take, buyPrice: lot.price, sellPrice: net, buyCharges, sellCharges: round(charges * (take / qty), 4), serial: serial++,
       buyDate: lot.buyDate, sellDate: date, broker, strategy: reason || lot.strategy, excluded: false, note: "",
       taxClass: taxClassFor(symbol),
     });
@@ -130,7 +131,7 @@ export function bonusShares(ledger, symbol, bonus, perHeld, date) {
     if (qty > 0) {
       ledger.lots.push({
         id: newId(), symbol, name: lots[0].name, qty, price: 0, buyDate: date, broker,
-        remarks: "Bonus shares", tracked: false, strategy: "", stopLoss: null,
+        remarks: "Bonus shares", tracked: false, strategy: "", stopLoss: null, serial: nextSerial(ledger.lots),
       });
     }
   }
@@ -399,6 +400,13 @@ export function profitByYear(sales, keyOf = () => "All") {
     return { key, byYear, st: sum(Object.values(byYear), (y) => y.st), lt: sum(Object.values(byYear), (y) => y.lt) };
   });
   return { years, rows };
+}
+
+// The next serial number: one more than the largest whole number already used in the list.
+export function nextSerial(list) {
+  let top = 0;
+  for (const item of list) { const k = serialKey(item.serial); if (k !== null && Math.floor(k) > top) top = Math.floor(k); }
+  return top + 1;
 }
 
 // A number to sort serial numbers by: 7 comes before 7a, which comes before 8.

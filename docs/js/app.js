@@ -5,6 +5,7 @@ import { rowsFromFile, matchTransactions, templateCSV } from "./csv.js";
 import * as gh from "./github.js";
 import {
   round, newId, today, summarise, groupBy, sellShares, splitShares, bonusShares, fundState, fundPosition, fundTaxClass, nextSipDate, TXN_TYPES, BUY_TYPES,
+  nextSerial,
 } from "./calc.js";
 import { html, raw, paint, money, price, date, sum, toast, askForm, hooks, dialog, sortBy, button, signed } from "./ui.js";
 import { state, quotes, navs, classOf, companyName } from "./state.js";
@@ -186,7 +187,7 @@ const actions = {
       const cost = round(positive(v.price, "Price") + (v.charges || 0) / qty, 4);
       if (v.stopLoss && v.stopLoss >= cost) throw new Error("The stop loss should be below your buying price.");
       await change((l) => l.lots.push({
-        id: newId(), symbol: sym, name: v.name || l.lots.find((x) => x.symbol === sym)?.name || companyName(sym), qty, price: cost, charges: v.charges || 0, serial: null, buyDate: v.buyDate, broker: v.broker,
+        id: newId(), symbol: sym, name: v.name || l.lots.find((x) => x.symbol === sym)?.name || companyName(sym), qty, price: cost, charges: v.charges || 0, serial: nextSerial(l.lots), buyDate: v.buyDate, broker: v.broker,
         remarks: "", strategy: v.strategy, stopLoss: v.stopLoss, target: v.target, notes: v.notes,
       }));
       state.open.add(sym);
@@ -539,6 +540,40 @@ app.addEventListener("click", (event) => {
   const target = event.target.closest("[data-action]");
   if (target) actions[target.dataset.action]?.(target.dataset.id);
 });
+// Charts: a vertical line follows the pointer and shows both amounts for that date.
+const chartData = new WeakMap();
+const chartPoints = (svg) => {
+  if (!chartData.has(svg)) chartData.set(svg, svg.dataset.points.split(";").map((p) => { const [d, i, v] = p.split(","); return { d, t: Date.parse(d), i: Number(i), v: Number(v) }; }));
+  return chartData.get(svg);
+};
+const svgText = (node, text) => { node.textContent = text; };
+function probe(event) {
+  const svg = event.target.closest?.("svg[data-chart]");
+  if (!svg) return;
+  const [W, L, R, T, bottom, top] = svg.dataset.chart.split("|").map(Number);
+  const pts = chartPoints(svg);
+  const box = svg.getBoundingClientRect();
+  const vx = ((event.clientX - box.left) / box.width) * W;
+  const t0 = pts[0].t, t1 = pts.at(-1).t;
+  const want = t0 + ((vx - L) / (W - L - R)) * (t1 - t0);
+  let best = pts[0];
+  for (const p of pts) if (Math.abs(p.t - want) < Math.abs(best.t - want)) best = p;
+  const px = L + ((best.t - t0) / (t1 - t0 || 1)) * (W - L - R);
+  const py = (n) => T + (1 - n / top) * (bottom - T);
+  const g = svg.querySelector("[data-probe]");
+  g.removeAttribute("hidden");
+  g.querySelector(".probe-line").setAttribute("x1", px.toFixed(1)); g.querySelector(".probe-line").setAttribute("x2", px.toFixed(1));
+  g.querySelector(".dot-invested").setAttribute("cx", px.toFixed(1)); g.querySelector(".dot-invested").setAttribute("cy", py(best.i).toFixed(1));
+  g.querySelector(".dot-value").setAttribute("cx", px.toFixed(1)); g.querySelector(".dot-value").setAttribute("cy", py(best.v).toFixed(1));
+  g.querySelector(".probe-tip").setAttribute("transform", `translate(${(px > W - 150 ? px - 142 : px + 10).toFixed(1)} ${T + 4})`);
+  svgText(g.querySelector(".tip-date"), date(best.d));
+  svgText(g.querySelector(".tip-invested"), `Invested ${money(best.i)}`);
+  svgText(g.querySelector(".tip-value"), `Value ${money(best.v)}`);
+}
+app.addEventListener("pointermove", probe);
+app.addEventListener("pointerdown", probe);
+app.addEventListener("pointerleave", (event) => { const g = event.target.querySelector?.("[data-probe]"); if (g) g.setAttribute("hidden", ""); }, true);
+
 // Search boxes above the tables: filter as you type, and keep the cursor where it was.
 app.addEventListener("input", (event) => {
   const key = event.target.dataset.search;
