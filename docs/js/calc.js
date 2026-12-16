@@ -139,6 +139,10 @@ export function bonusShares(ledger, symbol, bonus, perHeld, date) {
 export const LTCG_EXEMPTION = 125000;
 
 // Estimate for sales from 23 July 2024 onwards. Surcharge and earlier years' losses are ignored.
+// How losses are set off (Income-tax rules): a short-term loss may be set against any short-term or long-term gain,
+// a long-term loss only against long-term gains. A loss that cannot be set off is carried forward.
+// Tax is then worked out on the short-term and the long-term part separately and added up with 4% cess.
+export const BUCKETS = { st: "short-term shares and equity funds", otherSt: "short-term other assets", lt: "long-term shares and equity funds", otherLt: "long-term other assets" };
 export function taxByYear(sales, slabRate = 30) {
   const years = groupBy(sales.filter((s) => !s.excluded), (s) => financialYear(s.sellDate));
   return Array.from(years).sort((a, b) => b[0].localeCompare(a[0])).map(([year, list]) => {
@@ -146,25 +150,34 @@ export function taxByYear(sales, slabRate = 30) {
     const isLong = (s) => s.taxClass !== "slab" && isLongTerm(s.buyDate, s.sellDate); // debt funds: always slab rate
     const total = (equity, long) => sum(list.filter((s) => isEquity(s) === equity && isLong(s) === long), salePnl);
     const net = { st: total(true, false), lt: total(true, true), otherSt: total(false, false), otherLt: total(false, true) };
-    // Short-term losses may offset any gain; long-term losses only long-term gains.
     const taxable = { ...net };
+    const moves = [];
     const offset = (from, to) => {
       if (taxable[from] < 0 && taxable[to] > 0) {
         const used = Math.min(-taxable[from], taxable[to]);
         taxable[from] += used;
         taxable[to] -= used;
+        moves.push({ from, to, amount: used });
       }
     };
+    // Long-term losses: only against long-term gains (other assets first, as they get no exemption).
     offset("lt", "otherLt");
     offset("otherLt", "lt");
-    for (const loss of ["st", "otherSt"]) for (const gain of ["otherSt", "st", "lt", "otherLt"]) if (loss !== gain) offset(loss, gain);
+    // Short-term losses: against short-term gains first (highest rate first), then long-term gains.
+    const stOrder = slabRate > 20 ? ["otherSt", "st"] : ["st", "otherSt"];
+    for (const loss of ["st", "otherSt"]) for (const gain of [...stOrder, "otherLt", "lt"]) if (loss !== gain) offset(loss, gain);
     const positive = (v) => Math.max(0, v);
     const exemption = Math.min(LTCG_EXEMPTION, positive(taxable.lt));
-    const tax = 1.04 * (
-      0.2 * positive(taxable.st) + 0.125 * (positive(taxable.lt) - exemption)
-      + (slabRate / 100) * positive(taxable.otherSt) + 0.125 * positive(taxable.otherLt));
-    const carry = -sum(Object.values(taxable), (v) => Math.min(0, v));
-    return { year, ...net, profit: sum(list, salePnl), exemption, tax, carry };
+    const shortTaxable = positive(taxable.st) + positive(taxable.otherSt);
+    const longTaxable = positive(taxable.lt) - exemption + positive(taxable.otherLt);
+    const shortTax = 0.2 * positive(taxable.st) + (slabRate / 100) * positive(taxable.otherSt);
+    const longTax = 0.125 * longTaxable;
+    const cess = 0.04 * (shortTax + longTax);
+    const carry = { st: -Math.min(0, taxable.st) - Math.min(0, taxable.otherSt), lt: -Math.min(0, taxable.lt) - Math.min(0, taxable.otherLt) };
+    return {
+      year, ...net, profit: sum(list, salePnl), shortProfit: net.st + net.otherSt, longProfit: net.lt + net.otherLt, setOff: sum(moves, (m) => m.amount), moves,
+      shortTaxable, longAfterSetOff: positive(taxable.lt) + positive(taxable.otherLt), longTaxable, exemption, shortTax, longTax, cess, tax: shortTax + longTax + cess, carry: carry.st + carry.lt, carryLong: carry.lt, carryShort: carry.st,
+    };
   });
 }
 

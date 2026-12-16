@@ -23,6 +23,9 @@ const whole = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
 const fine = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 });
 export const money = (v) => (v === null || v === undefined || !Number.isFinite(v) ? "—" : `${v < 0 ? "−" : ""}₹${whole.format(Math.abs(v))}`);
 export const price = (v) => (v === null || v === undefined || !Number.isFinite(v) ? "—" : fine.format(v));
+// Shares and quantities are shown rounded: whole numbers for quantities, one decimal for prices.
+export const whole0 = (v) => (v === null || v === undefined || !Number.isFinite(v) ? "—" : whole.format(Math.round(v)));
+export const price1 = (v) => (v === null || v === undefined || !Number.isFinite(v) ? "—" : new Intl.NumberFormat("en-IN", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(v));
 export const percent = (v) => (v === null || v === undefined || !Number.isFinite(v) ? "—" : `${(v * 100).toFixed(1)}%`);
 // Annual rates from short holding periods explode; show them as a cap instead.
 export const rate = (v) => (v !== null && v !== undefined && v > 10 ? ">1000%" : percent(v));

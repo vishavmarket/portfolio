@@ -1,10 +1,10 @@
 // The tabs. Each view returns HTML; buttons carry data-action names that app.js handles.
 import {
-  summarise, groupBy, serialKey, salePnl, taxByYear, isLongTerm, financialYear, xirr, today, LTCG_EXEMPTION, dayChange,
+  summarise, groupBy, serialKey, salePnl, taxByYear, BUCKETS, isLongTerm, financialYear, xirr, today, LTCG_EXEMPTION, dayChange,
   fundState, allSales, brokerStats, profitByYear, termOf, platformMoney, rankStrength, chartUrl, sectorStats, sectorsFromHistory, rankDay, nextSipDate, monthsBetween, TIERS, saleFlows,
 } from "./calc.js";
 import {
-  html, raw, Safe, tone, money, price, percent, rate, signed, date, sum, stat, button, bars, select, sortedTable, chartLink, lineChart,
+  html, raw, Safe, tone, money, price, whole0, price1, percent, rate, signed, date, sum, stat, button, bars, select, sortedTable, chartLink, lineChart,
 } from "./ui.js";
 import { state, quotes, navs, classOf, historyDays, companyName } from "./state.js";
 import { stockCurve, fundCurve, fundSnapshots } from "./curve.js";
@@ -72,7 +72,6 @@ function overview() {
   const movers = symbols.filter((s) => q[s]?.prevClose).map((s) => ({ s, v: q[s].price / q[s].prevClose - 1 })).sort((a, b) => b.v - a.v);
   const shown = movers.length > 10 ? [...movers.slice(0, 5), ...movers.slice(-5)] : movers;
   const brokers = Array.from(groupBy(state.ledger.lots, (l) => l.broker), ([name, lots]) => [brokerLabel(name), summarise(lots, q).value]);
-  const notes = state.ledger.importNotes || { unmatched: [], dateDiffers: [] };
   const sectors = sectorStats(state.ledger.lots, q, classOf, "sector").filter((g) => g.name !== "Unclassified").sort((a, b) => b.day - a.day);
   return html`
     <div class="stats">
@@ -97,10 +96,6 @@ function overview() {
       <div class="card"><h2>Sectors today</h2>${sectors.length ? html`
         ${sortedTable({ id: "ov-sectors", columns: [{ h: "Sector", v: (g) => g.name }, { h: "Today", v: (g) => g.day }], items: [...sectors.slice(0, 3), ...sectors.slice(-3).filter((g) => !sectors.slice(0, 3).includes(g))], start: { col: 1, dir: -1 }, row: (g) => html`<tr><td>${g.name}</td><td>${signed(g.day)}</td></tr>` })}
         ${button("Full ranking", "tab", "Sectors")}` : html`<p class="note">Sector data arrives after the next price update.</p>`}</div>
-      ${notes.unmatched.length || notes.dateDiffers.length ? html`<div class="card"><h2>To check from the import</h2>
-        ${notes.dateDiffers.map((n) => html`<p>${n.symbol}, ${n.qty} shares: bought ${date(n.consolidated)} in Stock Portfolio but ${date(n.portfolio)} in Portfolio. The Stock Portfolio date is used.</p>`)}
-        ${notes.unmatched.map((n) => html`<p>${n.symbol}, ${n.qty} shares (${date(n.date)}) is in Portfolio but not in Stock Portfolio, so it is not counted.</p>`)}
-        ${button("Dismiss", "dismiss-notes")}</div>` : ""}
     </div>`;
 }
 
@@ -109,7 +104,7 @@ function stocksHeader(total, dayPct) {
   const todayInvested = total.invested ? total.day / total.invested : null;
   const items = [
     ["Amount invested", money(total.invested), ""], ["Current value", money(total.value), ""], ["Gain / loss", signed(total.gain), "Value minus amount invested"], ["Absolute return", signed(total.returnPct, percent), "Gain on amount invested"],
-    ["Today", signed(total.day), "Latest price against previous close"], ["Today vs yesterday", signed(dayPct, percent), "On yesterday's value"], ["Today vs invested", signed(todayInvested, percent), "On amount invested"], ["XIRR", rate(total.xirr), "Yearly return counting dates"],
+    ["Today's change (₹)", signed(total.day), "Latest price against previous close"], ["Today's change (%)", signed(dayPct, percent), "Against yesterday's value"], ["Change vs invested (%)", signed(todayInvested, percent), "Today's change on the amount invested"], ["XIRR", rate(total.xirr), "Yearly return counting dates"],
   ];
   if (state.headerStyle === "strip") return html`<div class="card strip">${items.map(([label, value, tip]) => html`<div title="${tip}"><small>${label}</small><b>${value}</b></div>`)}</div>`;
   if (state.headerStyle === "tiles") return html`<div class="tiles">${items.map(([label, value, tip]) => html`<div class="card" title="${tip}"><small>${label}</small><b>${value}</b></div>`)}</div>`;
@@ -119,7 +114,7 @@ function stocksHeader(total, dayPct) {
     <div class="card hero-main"><small>Current value</small><b class="big">${money(total.value)}</b>
       <p class="row"><span class="pill ${tone(total.gain)}">${total.gain >= 0 ? "▲" : "▼"} ${money(Math.abs(total.gain))} · ${percent(Math.abs(total.returnPct))}</span><span class="note">on ${money(total.invested)} invested</span></p>
       <div class="meter" title="Blue is the money you put in that is still there; green or red is your gain or loss"><i class="inv" data-w="${kept}"></i><i class="${total.gain >= 0 ? "up" : "down"}" data-w="${100 - kept}"></i></div></div>
-    <div class="card"><small>Today</small><b class="mid">${signed(total.day)}</b>
+    <div class="card"><small>Today's change</small><b class="mid">${signed(total.day)}</b>
       <p class="pairs"><span>${signed(dayPct, percent)} <small>vs yesterday</small></span><span>${signed(todayInvested, percent)} <small>vs invested</small></span></p></div>
     <div class="card"><small>Yearly return</small><b class="mid">${rate(total.xirr)} <small>XIRR</small></b>
       <p class="pairs"><span>${signed(total.returnPct, percent)} <small>absolute return</small></span></p></div>
@@ -132,60 +127,57 @@ function stocksView() {
   const all = state.broker === "*";
   const lots = state.ledger.lots.filter((l) => all || l.broker === state.broker);
   const total = summarise(lots, q);
-  const groups = Array.from(groupBy(lots, (l) => l.symbol), ([symbol, list]) => ({
-    symbol, list, quote: q[symbol], sector: classOf(symbol).sector, serial: list.map((l) => l.serial).filter((x) => serialKey(x) !== null).sort((a, b) => serialKey(a) - serialKey(b))[0] ?? null, ...summarise(list, q),
-  }));
+  const groups = Array.from(groupBy(lots, (l) => l.symbol), ([symbol, list]) => {
+    const stops = list.map((l) => l.stopLoss).filter((x) => x > 0);
+    return {
+      symbol, list, quote: q[symbol], sector: classOf(symbol).sector, stop: stops.length ? Math.max(...stops) : null, stops,
+      serial: list.map((l) => l.serial).filter((x) => serialKey(x) !== null).sort((a, b) => serialKey(a) - serialKey(b))[0] ?? null, ...summarise(list, q),
+    };
+  });
+  if (!groups.some((g) => g.symbol === state.pick)) state.pick = "";
   const move = (g) => (g.quote?.prevClose ? g.quote.price / g.quote.prevClose - 1 : null);
   const fromHigh = (g) => (g.quote?.high52 ? g.quote.price / g.quote.high52 - 1 : null);
   const columns = [
     { h: "No.", asc: true, v: (g) => serialKey(g.serial), tip: "Serial number from your sheet" }, { h: "Stock", v: (g) => g.symbol }, { h: "Sector", v: (g) => g.sector }, { h: "Qty", v: (g) => g.qty }, { h: "Avg cost", v: (g) => g.invested / g.qty },
-    { h: "Price", v: (g) => g.quote?.price ?? null }, { h: "Today", v: move }, { h: "Value", v: (g) => g.value }, { h: "Gain", v: (g) => g.gain },
-    { h: "Return", v: (g) => g.returnPct }, { h: "XIRR", v: (g) => g.xirr }, { h: "52-week high", v: (g) => g.quote?.high52 ?? null, tip: "Highest price in the last 52 weeks. Hover a value to see how far the price is from it." }, { h: "Weight", v: (g) => g.value }, { h: "" },
+    { h: "Price", v: (g) => g.quote?.price ?? null }, { h: "Today's change (₹)", v: (g) => (g.quote?.prevClose ? g.day : null) }, { h: "Today's change (%)", v: move }, { h: "Value", v: (g) => g.value }, { h: "Gain", v: (g) => g.gain },
+    { h: "Return", v: (g) => g.returnPct }, { h: "XIRR", v: (g) => g.xirr }, { h: "Stop loss", v: (g) => g.stop, tip: "The highest stop loss among your lots. Hover a value to see how far the price is from it." },
+    { h: "52-week high", v: (g) => g.quote?.high52 ?? null, tip: "Highest price in the last 52 weeks. Hover a value to see how far the price is from it." }, { h: "Weight", v: (g) => g.value },
   ];
   const row = (g) => {
-    const main = html`<tr><td>${g.serial ?? "—"}</td><td class="wrap"><button class="link" data-action="toggle" data-id="${g.symbol}">${state.open.has(g.symbol) ? "▾" : "▸"} ${g.symbol}</button><small>${g.list[0].name || companyName(g.symbol)} · ${chartLink(chartUrl(g.symbol))}</small></td>
-      <td class="wrap">${g.sector}<small>${button("Edit sector", "classify", g.symbol)}</small></td><td>${price(g.qty)}</td><td>${price(g.invested / g.qty)}</td><td>${price(g.quote?.price)}</td>
-      <td>${move(g) === null ? "—" : signed(move(g), percent)}</td><td>${money(g.value)}</td><td>${signed(g.gain)}</td><td>${signed(g.returnPct, percent)}</td><td>${rate(g.xirr)}</td>
-      <td title="${fromHigh(g) === null ? "" : `The price is ${percent(Math.abs(fromHigh(g)))} ${fromHigh(g) < 0 ? "below" : "above"} the 52-week high`}">${price(g.quote?.high52)}</td><td>${percent(g.value / (total.value || 1))}</td>
-      <td class="acts">${button("Buy more", "buy", g.symbol)} ${button("Sell", "sell", g.symbol)} ${button("Split / bonus", "corporate", g.symbol)} ${g.list.length === 1 ? button("Edit", "edit-lot", g.list[0].id) : button("Edit lots", "toggle", g.symbol)}</td></tr>`;
+    const hit = g.stop && g.quote && g.quote.price <= g.stop;
+    const main = html`<tr class="${hit ? "alert" : ""}${state.pick === g.symbol ? " picked" : ""}"><td>${g.serial ?? "—"}</td><td class="wrap"><button class="link" data-action="toggle" data-id="${g.symbol}" title="Show the lots of this stock and choose it for the buttons above">${state.open.has(g.symbol) ? "▾" : "▸"} ${g.symbol}</button><small>${g.list[0].name || companyName(g.symbol)} · ${chartLink(chartUrl(g.symbol))}</small></td>
+      <td class="wrap">${g.sector}</td><td>${whole0(g.qty)}</td><td>${price1(g.invested / g.qty)}</td><td>${price1(g.quote?.price)}</td>
+      <td>${g.quote?.prevClose ? signed(g.day) : "—"}</td><td>${move(g) === null ? "—" : signed(move(g), percent)}</td><td>${money(g.value)}</td><td>${signed(g.gain)}</td><td>${signed(g.returnPct, percent)}</td><td>${rate(g.xirr)}</td>
+      <td class="${hit ? "flag" : ""}" title="${g.stop && g.quote ? `The price is ${percent(Math.abs(g.quote.price / g.stop - 1))} ${g.quote.price >= g.stop ? "above" : "below"} the stop loss${g.stops.length > 1 ? ` (lots have: ${g.stops.map(price1).join(", ")})` : ""}` : ""}">${g.stop ? price1(g.stop) : "—"}</td>
+      <td title="${fromHigh(g) === null ? "" : `The price is ${percent(Math.abs(fromHigh(g)))} ${fromHigh(g) < 0 ? "below" : "above"} the 52-week high`}">${price1(g.quote?.high52)}</td><td>${percent(g.value / (total.value || 1))}</td></tr>`;
     if (!state.open.has(g.symbol)) return main;
     const detail = g.list.slice().sort((a, b) => a.buyDate.localeCompare(b.buyDate)).map((l) => {
       const s = summarise([l], q);
-      return html`<tr class="sub"><td>${l.serial ?? ""}</td><td class="wrap">${date(l.buyDate)} · ${brokerLabel(l.broker)} · ${term(l.buyDate)} term${l.charges ? html`<small>Includes charges ${money(l.charges)}</small>` : ""}</td><td></td><td>${price(l.qty)}</td><td>${price(l.price)}</td><td></td><td></td>
+      return html`<tr class="sub"><td>${l.serial ?? ""}</td><td class="wrap">${date(l.buyDate)} · ${brokerLabel(l.broker)} · ${term(l.buyDate)} term ${button("Edit", "edit-lot", l.id)}<small>${[l.charges ? `Charges ${money(l.charges)}` : "", l.target ? `Target ${price1(l.target)}` : "", l.remarks, l.notes].filter(Boolean).join(" · ")}</small></td><td></td><td>${whole0(l.qty)}</td><td>${price1(l.price)}</td><td></td><td></td><td></td>
         <td>${money(s.value)}</td><td>${signed(s.gain)}</td><td>${signed(s.returnPct, percent)}</td><td>${rate(s.xirr)}</td>
-        <td class="wrap">${l.stopLoss ? `Stop ${price(l.stopLoss)}` : ""}${l.target ? ` · Target ${price(l.target)}` : ""}<small>${[l.remarks, l.notes].filter(Boolean).join(" · ")}</small></td><td></td><td>${button("Edit", "edit-lot", l.id)}</td></tr>`;
+        <td>${l.stopLoss ? price1(l.stopLoss) : ""}</td><td></td><td></td></tr>`;
     });
     return [main, ...detail];
   };
   const dayPct = total.value - total.day ? total.day / (total.value - total.day) : null;
+  const pick = state.pick;
+  const act = (label, action) => html`<button class="small" data-action="${action}" data-id="${pick}" ${pick ? "" : raw("disabled")}>${label}</button>`;
   return html`<div class="row heading"><h2>My stocks</h2><span class="row"><span class="note">${all ? "All brokers" : brokerLabel(state.broker)} · ${groups.length} stocks in ${lots.length} lots</span>
       <label class="look">Look ${select("headerStyle", state.headerStyle, [["summary", "Summary"], ["strip", "One line"], ["tiles", "Tiles"]])}</label></span></div>
     ${stocksHeader(total, dayPct)}
-    <div class="row">${button("+ Buy a stock", "buy", "", "primary")}
-      ${select("broker", state.broker, [["*", "All brokers"], ...brokerNames().map((b) => [b, brokerLabel(b)])])}${rangePicker()}</div>
-    <div class="card">${sortedTable({ id: "stocks", columns, items: groups, row, start: { col: 7, dir: -1 }, sticky: 2 })}
-      <p class="note">Avg cost is per share and includes buying charges where they are recorded (open a stock to see each lot, and press Edit to add charges). No. is the serial number from your sheet.</p></div>
-    ${stockChart(lots)}`;
+    <div class="card actions"><div class="row">${button("+ Buy a stock", "buy", "", "primary")}
+      ${select("broker", state.broker, [["*", "All brokers"], ...brokerNames().map((b) => [b, brokerLabel(b)])])}
+      <span class="sep"></span><label class="look">Work on ${select("pick", pick, [["", "Choose a stock…"], ...groups.slice().sort((a, b) => a.symbol.localeCompare(b.symbol)).map((g) => [g.symbol, `${g.symbol} · ${g.list[0].name || companyName(g.symbol)}`])])}</label>
+      ${act("Buy more", "buy")}${act("Sell", "sell")}${act("Split / bonus", "corporate")}${act("Edit", "edit-stock")}${act("Edit sector", "classify")}</div></div>
+    <div class="card">${sortedTable({ id: "stocks", columns, items: groups, row, start: { col: 8, dir: -1 }, sticky: 2 })}
+      <p class="note">Choose a stock in the list above (or open its ▸ arrow) to buy more, sell, split, edit it or change its sector. Avg cost includes buying charges where they are recorded. Prices and costs are rounded to one decimal, quantities to whole numbers. A red stop loss means the price is at or below it.</p></div>`;
 }
 
-// ---- Portfolio: the picks tracked with strategy, stop loss and target ----
-function trackedView() {
-  const q = quotes();
-  const lots = state.ledger.lots.filter((l) => l.tracked).map((l) => ({ l, s: summarise([l], q), now: q[l.symbol]?.price, no: l.pserial ?? l.serial ?? null }));
-  const total = summarise(lots.map((x) => x.l), q);
-  const columns = [
-    { h: "Stock", v: (x) => x.l.symbol }, { h: "No.", asc: true, v: (x) => serialKey(x.no) }, { h: "Bought", v: (x) => x.l.buyDate }, { h: "Qty", v: (x) => x.l.qty }, { h: "Buy", v: (x) => x.l.price }, { h: "Price", v: (x) => x.now ?? null },
-    { h: "Gain", v: (x) => x.s.gain }, { h: "Return", v: (x) => x.s.returnPct }, { h: "XIRR", v: (x) => x.s.xirr },
-    { h: "Stop loss", v: (x) => (x.l.stopLoss && x.now ? x.now / x.l.stopLoss - 1 : null) }, { h: "Target", v: (x) => (x.l.target && x.now ? x.l.target / x.now - 1 : null) },
-    { h: "Strategy", v: (x) => x.l.strategy }, { h: "" },
-  ];
-  return html`<div class="stats">${stat("Invested", money(total.invested))}${stat("Value", money(total.value))}${stat("Gain", signed(total.gain), percent(total.returnPct))}${stat("XIRR", rate(total.xirr))}</div>
-    <p class="note">These are the picks of your sheet's “Portfolio” tab, with strategy, stop loss and target. They are already part of Stocks and are not counted twice.</p>
-    <div class="card">${sortedTable({ id: "tracked", columns, items: lots, start: { col: 2, dir: -1 }, empty: "Choose “Yes” for “Track this pick” when buying or editing a lot.",
-      row: ({ l, s, now, no }) => html`<tr class="${l.stopLoss && now <= l.stopLoss ? "alert" : ""}"><td>${l.symbol}<small>${chartLink(chartUrl(l.symbol))}</small></td><td>${no ?? "—"}</td><td>${date(l.buyDate)}</td><td>${price(l.qty)}</td><td>${price(l.price)}</td><td>${price(now)}</td>
-        <td>${signed(s.gain)}</td><td>${signed(s.returnPct, percent)}</td><td>${rate(s.xirr)}</td>
-        <td>${price(l.stopLoss)}<small>${l.stopLoss && now ? `${percent(now / l.stopLoss - 1)} above` : ""}</small></td><td>${price(l.target)}<small>${l.target && now ? `${percent(l.target / now - 1)} to go` : ""}</small></td>
-        <td class="wrap">${l.strategy}</td><td>${button("Edit", "edit-lot", l.id)}</td></tr>` })}</div>`;
+// ---- Chart: money invested against value for your shares ----
+function stockChartView() {
+  const all = state.broker === "*";
+  const lots = state.ledger.lots.filter((l) => all || l.broker === state.broker);
+  return html`<div class="row">${select("broker", state.broker, [["*", "All brokers"], ...brokerNames().map((b) => [b, brokerLabel(b)])])}<span class="note">Chart shows</span>${rangePicker()}</div>${stockChart(lots)}`;
 }
 
 // ---- Platforms: money added and taken out, then profit and XIRR ----
@@ -530,8 +522,9 @@ function taxPage(part) {
   const all = everything.filter(pick);
   const label = { all: "shares and funds", shares: "shares", funds: "mutual funds" }[part];
   const rows = taxByYear(all, state.ledger.settings.slabRate);
-  const columns = [{ h: "Year", v: (t) => t.year }, { h: "Profit", v: (t) => t.profit }, { h: "Short-term equity", v: (t) => t.st }, { h: "Long-term equity", v: (t) => t.lt }, { h: "Other assets", v: (t) => t.otherSt + t.otherLt },
-    { h: "Exemption used", v: (t) => t.exemption }, { h: "Estimated tax", v: (t) => t.tax }, { h: "After tax", v: (t) => t.profit - t.tax }, { h: "Loss left over", v: (t) => t.carry }];
+  const columns = [{ h: "Year", v: (t) => t.year }, { h: "Short-term profit", v: (t) => t.shortProfit }, { h: "Long-term profit", v: (t) => t.longProfit }, { h: "Loss set off", v: (t) => t.setOff },
+    { h: "Short-term taxable", v: (t) => t.shortTaxable }, { h: "Long-term taxable", v: (t) => t.longTaxable }, { h: "Exemption used", v: (t) => t.exemption },
+    { h: "Tax on short term", v: (t) => t.shortTax }, { h: "Tax on long term", v: (t) => t.longTax }, { h: "Cess (4%)", v: (t) => t.cess }, { h: "Total tax", v: (t) => t.tax }, { h: "After tax", v: (t) => t.profit - t.tax }, { h: "Loss carried forward", v: (t) => t.carry }];
   const mine = all.filter((s) => brokerOnly(state.fyBroker)(s.broker));
   const byYear = profitByYear(mine);
   const yearRows = byYear.years.map((y) => ({ year: y, st: sum(byYear.rows, (r) => r.byYear[y].st), lt: sum(byYear.rows, (r) => r.byYear[y].lt), n: sum(byYear.rows, (r) => r.byYear[y].n) }));
@@ -550,9 +543,17 @@ function taxPage(part) {
     <div class="card"><h2>Profit by ${part === "funds" ? "platform" : "broker"} and financial year</h2>
       ${sortedTable({ id: "fy-broker", columns: [{ h: part === "funds" ? "Platform" : "Broker", v: (t) => brokerLabel(t.broker) }, ...pairs], items: flat, start: { col: 1, dir: -1 }, empty: "No sales yet.",
         row: (t) => html`<tr><td>${brokerLabel(t.broker)}</td><td>FY ${t.year}</td>${plain(t)}</tr>` })}</div>`;
-  return html`${summary}<div class="card"><h2>Estimated tax${part === "all" ? "" : `: ${label} alone`}</h2>${part === "all" ? "" : html`<p class="note">The yearly exemption of ${money(LTCG_EXEMPTION)} is shared by shares and funds, so this part is shown as if it stood alone. The Total tab has the combined figure to rely on.</p>`}${sortedTable({ id: `tax-${part}`, columns, items: rows, start: { col: 0, dir: -1 },
-      row: (t) => html`<tr><td>FY ${t.year}</td><td>${signed(t.profit)}</td><td>${signed(t.st)}</td><td>${signed(t.lt)}</td><td>${signed(t.otherSt + t.otherLt)}</td><td>${money(t.exemption)}</td><td><b>${money(t.tax)}</b></td><td>${money(t.profit - t.tax)}</td><td>${money(t.carry)}</td></tr>` })}</div>
-    ${part !== "all" ? "" : html`<div class="card"><h2>How this is estimated</h2><p>Equity: short term (12 months or less) at 20%; long term at 12.5% above ${money(LTCG_EXEMPTION)} a year. 4% cess is added. Losses are set off within the same year.</p>
+  return html`${summary}<div class="card"><h2>Estimated tax${part === "all" ? "" : `: ${label} alone`}</h2>${part === "all" ? "" : html`<p class="note">The yearly exemption of ${money(LTCG_EXEMPTION)} is shared by shares and funds, so this part is shown as if it stood alone. The Total tab has the combined figure to rely on.</p>`}${sortedTable({ id: `tax-${part}`, columns, items: rows, start: { col: 0, dir: -1 }, empty: "No sales yet.",
+      foot: rows.length > 1 ? html`<tr class="sub"><td><b>All years</b></td><td>${signed(sum(rows, (t) => t.shortProfit))}</td><td>${signed(sum(rows, (t) => t.longProfit))}</td><td>${money(sum(rows, (t) => t.setOff))}</td><td>${money(sum(rows, (t) => t.shortTaxable))}</td><td>${money(sum(rows, (t) => t.longTaxable))}</td><td>${money(sum(rows, (t) => t.exemption))}</td><td>${money(sum(rows, (t) => t.shortTax))}</td><td>${money(sum(rows, (t) => t.longTax))}</td><td>${money(sum(rows, (t) => t.cess))}</td><td><b>${money(sum(rows, (t) => t.tax))}</b></td><td>${money(sum(rows, (t) => t.profit - t.tax))}</td><td></td></tr>` : "",
+      row: (t) => html`<tr><td>FY ${t.year}</td><td>${signed(t.shortProfit)}</td><td>${signed(t.longProfit)}</td><td>${t.setOff ? money(t.setOff) : "—"}</td><td>${money(t.shortTaxable)}</td><td>${money(t.longTaxable)}</td><td>${money(t.exemption)}</td><td>${money(t.shortTax)}</td><td>${money(t.longTax)}</td><td>${money(t.cess)}</td><td><b>${money(t.tax)}</b></td><td>${money(t.profit - t.tax)}</td><td>${t.carry ? money(t.carry) : "—"}</td></tr>` })}
+    <h3>How each year was worked out</h3>
+    ${rows.length ? rows.map((t) => html`<p><b>FY ${t.year}.</b> Short-term profit ${money(t.shortProfit)}, long-term profit ${money(t.longProfit)}.
+      ${t.moves.map((m) => html` A loss of ${money(m.amount)} in ${BUCKETS[m.from]} is set off against gains in ${BUCKETS[m.to]}.`)}
+      ${t.carryLong ? html` A long-term loss of ${money(t.carryLong)} cannot be set against short-term gains, so it is carried forward for up to 8 years.` : ""}${t.carryShort ? html` A short-term loss of ${money(t.carryShort)} is left after set-off and carried forward.` : ""}
+      Taxable: short term ${money(t.shortTaxable)} (tax ${money(t.shortTax)}), long term ${money(t.longTaxable)} after the ${money(t.exemption)} exemption (tax ${money(t.longTax)}). With 4% cess ${money(t.cess)}, <b>total tax ${money(t.tax)}</b>.</p>`) : ""}
+    </div>
+    ${part !== "all" ? "" : html`<div class="card"><h2>How this is estimated</h2><p>Equity: short term (12 months or less) at 20%; long term at 12.5% above ${money(LTCG_EXEMPTION)} a year. 4% cess is added. Tax is worked out on the short-term part and the long-term part, then added together.</p>
+    <p>Losses are set off within the same year: a short-term loss can be set against short-term and long-term gains, but a long-term loss only against long-term gains. What cannot be set off is carried forward (up to 8 years) and is not used here.</p>
     <p>Other assets (gold or overseas ETFs and funds): long term at 12.5%, short term at your slab rate of ${state.ledger.settings.slabRate}%. Debt funds bought after March 2023 are always taxed at your slab rate. ${button("Change slab rate", "slab")}</p>
     <p class="note">Mutual fund redemptions are included once you add their transactions. This is an estimate: it leaves out surcharge, losses carried from earlier years and special rules for hybrid funds. Confirm with your tax adviser before filing.</p></div>`}`;
 }
@@ -601,16 +602,16 @@ function helpView() {
       "Open it from the icon. Enter your password. To buy, sell or refresh from the phone, open Settings and paste your GitHub token once; viewing works without it.",
     ])}
     ${step("Install it on a computer", ["Open the website in Chrome or Edge.", "Click the small install icon at the right end of the address bar (or the three dots, then “Install Portfolio”).", "Confirm. It opens in its own window and can be pinned to the taskbar."])}
-    ${step("Record a share you bought", ["Press “+ Buy a stock”.", "Fill the NSE symbol, date, quantity, price and broker. Put all charges in “Total buy charges”.", "Add a stop loss, target and a note if you wish. Choose “Yes” to track it as a pick.", "Press Add, then Refresh to get its price."])}
+    ${step("Record a share you bought", ["Press “+ Buy a stock”.", "Fill the NSE symbol, date, quantity, price and broker. Put all charges in “Total buy charges”.", "Add a stop loss, target and a note if you wish. The stop loss then shows in the My stocks table.", "Press Add, then Refresh to get its price."])}
     ${step("Record money you added or took out", ["Open Stocks, then the Ledger tab, and press “Add or withdraw money” (also on the Total investments tab).", "Choose the date, the trading account (for example Dhan), whether you added or took out money, and the amount.", "The Platform summary tab (under Stocks) then shows cash left, account value, profit, return on money added and XIRR for each account. If it says buys are more than the money recorded, add your earlier deposits too."])}
     ${step("Show sectors from your own file", ["Prepare a file called classification.csv (or classification.xlsx) with columns Symbol, Macro, Sector, Industry, Basic Industry. Company name and Market cap columns are optional.", "On github.com open your portfolio repository, click the folder “docs”, then “Add file”, “Upload files”.", "Drag your file in (keep the name classification.csv) and press “Commit changes”.", "Wait 2 or 3 minutes, then reload this page. Changes to the file also update the past days in the Sectors ranking."])}
-    ${step("Open a chart", ["On the Stocks, Portfolio, Strength or Sectors tab, press “Chart ↗” under a stock name.", "TradingView opens in a new tab with that share."])}
+    ${step("Open a chart", ["On the Stocks, Strength or Sectors tab, press “Chart ↗” under a stock name.", "TradingView opens in a new tab with that share."])}
     ${step("Bring in serial numbers, charges and goals from your Excel", ["Open Settings is not needed: under Mutual Funds (My MF) or on the Goals tab press “Update from sheet”.", "Choose your Excel file. Serial numbers, buying and selling charges, fund details and goals are read in.", "Nothing you typed on the site is lost. Goals are only read if you have none yet."])}
-    ${step("Add charges to a bought or sold share", ["On the Stocks tab press Edit on the stock (or open it with the ▸ arrow and press Edit on one lot).", "Enter the price before charges and the total charges. The cost per share is worked out for you.", "On the Sold tab press Edit on a trade to change its buying and selling charges."])}
+    ${step("Add charges to a bought or sold share", ["On My stocks choose the stock in the “Work on” list and press Edit (or open it with the ▸ arrow and press Edit on one lot).", "Enter the price before charges and the total charges. The cost per share is worked out for you.", "On the Sold tab press Edit on a trade to change its buying and selling charges."])}
     ${step("Add a fixed deposit, PPF or other investment", ["Open “Additional investments” in the top menu and press “+ Add investment”.", "Choose the type, enter the amount, the interest rate and the start and maturity dates. Type today's value if you know it; otherwise it is worked out.", "These are included in the Total investments and Goals tabs."])}
     ${step("Change a SIP", ["Open Mutual Funds, then Active SIPs.", "Press Edit on a SIP to change its amount, day of the month or dates. “Stop this SIP” removes it.", "Press “+ Add SIP” for a new one."])}
     ${step("Change how the Stocks summary looks", ["On Stocks, My stocks, use the small “Look” box at the top right.", "Choose Summary, One line or Tiles. Your choice is remembered on that device."])}
-    ${step("Record a share you sold", ["Open the Stocks tab and press “Sell” on that stock.", "Choose the broker, quantity, sell price and date.", "The oldest purchases are sold first and move to the Sold tab with profit, XIRR and tax."])}
+    ${step("Record a share you sold", ["Open My stocks, choose the stock in the “Work on” list and press “Sell”.", "Choose the broker, quantity, sell price and date.", "The oldest purchases are sold first and move to the Sold tab with profit, XIRR and tax."])}
     ${step("Add your mutual fund history", ["Request a detailed statement (see the guide you were sent) and save it.", "Under Mutual Funds, on My MF, press “Import transactions”, then “Download template” if you want to type them yourself.", "Choose the finished file. The page shows what it understood; press Add to save.", "Every fund with transactions then shows exact units, XIRR and tax."])}
     ${step("If something looks wrong", ["Wrong figures after a refresh: press Refresh again in a minute.", "“No price yet”: check the stock symbol is the NSE symbol.", "Forgot the password: it cannot be recovered. Start again from your sheet.", "Lost your phone: delete the token at github.com, Settings, Developer settings."])}
   </div>`;
@@ -618,7 +619,7 @@ function helpView() {
 
 // The top menu: a heading and the tabs under it. Each tab id is a key of `views`.
 export const menu = [
-  { name: "Stocks", tabs: [["Stocks", "My stocks"], ["Portfolio", "Portfolio"], ["Strength", "Strength"], ["Sectors", "Sectors"], ["Ledger", "Ledger"], ["Platforms", "Platform summary"], ["Sold", "Sold"]] },
+  { name: "Stocks", tabs: [["Stocks", "My stocks"], ["StockChart", "Chart"], ["Strength", "Strength"], ["Sectors", "Sectors"], ["Ledger", "Ledger"], ["Platforms", "Platform summary"], ["Sold", "Sold"]] },
   { name: "Mutual Funds", tabs: [["Funds", "My MF"], ["Sips", "Active SIPs"], ["FundSummary", "Summary"]] },
   { name: "Additional investments", tabs: [["Additional", "Additional investments"]] },
   { name: "Total investments", tabs: [["Total", "Total investments"]] },
@@ -626,7 +627,7 @@ export const menu = [
   { name: "Tax", tabs: [["TaxTotal", "Total"], ["TaxStocks", "Stocks"], ["TaxFunds", "Mutual funds"]] },
 ];
 export const views = {
-  Stocks: stocksView, Portfolio: trackedView, Strength: strengthView, Sectors: sectorsView, Ledger: ledgerView, Platforms: brokersView, Sold: soldView,
+  Stocks: stocksView, StockChart: stockChartView, Strength: strengthView, Sectors: sectorsView, Ledger: ledgerView, Platforms: brokersView, Sold: soldView,
   Funds: fundsView, Sips: sipsView, FundSummary: fundSummaryView, Additional: additionalView, Total: overview, Goals: goalsView,
   TaxTotal: taxTotal, TaxStocks: taxStocks, TaxFunds: taxFunds, Help: helpView,
 };
