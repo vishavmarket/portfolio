@@ -84,3 +84,62 @@ nav button.help.on { border-bottom-color: var(--line); font-weight: 400; opacity
 .key-invested::before { border-top-style: dashed; }
 .key-value { color: var(--accent); }
 th.txt { text-align: left; }
+
+/* ---- Phase 4: menu beside the title, tabs under it ---- */
+header { margin-bottom: 4px; }
+header .title { flex: 0 0 auto; }
+nav.top { flex: 1 1 460px; min-width: 0; margin: 0; border-bottom: 0; gap: 2px; }
+nav.top button { padding: 7px 10px; }
+nav.top button.on { border-bottom-color: var(--accent); }
+nav.sub { margin: 4px 0 14px; gap: 6px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+nav.sub button { border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; font-size: 13px; background: var(--card); }
+nav.sub button.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 500; }
+@media (max-width: 700px) { header { gap: 4px; } nav.top { flex-basis: 100%; order: 3; } }
+
+/* ---- headings that stay in view while you scroll a long table ---- */
+.scroll.sticky { max-height: 80vh; overflow: auto; }
+.sticky thead th { position: sticky; top: 0; z-index: 3; background: var(--card); box-shadow: 0 1px 0 var(--line); }
+.sticky td:first-child, .sticky th:first-child { position: sticky; left: 0; z-index: 2; background: var(--card); }
+.sticky thead th:first-child { z-index: 4; }
+.sticky tr.sub td:first-child { background: var(--bg); }
+.sticky tr.alert td:first-child { background: var(--warn); }
+.sticky-2 th:first-child, .sticky-2 td:first-child { min-width: 48px; width: 48px; max-width: 48px; }
+.sticky-2 th:nth-child(2), .sticky-2 td:nth-child(2) { position: sticky; left: 48px; z-index: 2; background: var(--card); box-shadow: 1px 0 0 var(--line); }
+.sticky-2 thead th:nth-child(2) { z-index: 4; }
+.sticky-2 tr.sub td:nth-child(2) { background: var(--bg); }
+
+/* ---- stocks header, three looks ---- */
+.look { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.look select { padding: 3px 8px; font-size: 12px; }
+.hero { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.hero .card { margin: 0; display: flex; flex-direction: column; gap: 2px; }
+.hero small { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.hero .big { font-size: 34px; line-height: 1.15; }
+.hero .mid { font-size: 26px; line-height: 1.2; }
+.hero .mid small { display: inline; text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 13px; }
+.hero p { margin: 4px 0 0; }
+.pill { padding: 2px 10px; border-radius: 999px; font-weight: 600; background: var(--bg); }
+.pill.up { color: var(--up); background: color-mix(in srgb, var(--up) 14%, transparent); }
+.pill.down { color: var(--down); background: color-mix(in srgb, var(--down) 14%, transparent); }
+.pairs { display: flex; flex-wrap: wrap; gap: 4px 16px; font-weight: 600; }
+.pairs small { display: inline; text-transform: none; letter-spacing: 0; font-weight: 400; }
+.meter { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--line); margin-top: auto; }
+.meter i { display: block; height: 100%; }
+.meter .inv { background: var(--accent); }
+.meter .up { background: var(--up); }
+.meter .down { background: var(--down); }
+.strip { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); padding: 0; overflow: hidden; }
+.strip > div { padding: 12px 14px; border-left: 1px solid var(--line); }
+.strip > div:first-child { border-left: 0; }
+.strip small, .tiles small { font-size: 11px; text-transform: uppercase; letter-spacing: .03em; }
+.strip b { display: block; font-size: 17px; }
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
+.tiles .card { margin: 0; padding: 10px 12px; }
+.tiles b { display: block; font-size: 18px; }
+@media (max-width: 900px) {
+  .hero { grid-template-columns: 1fr 1fr; } .hero-main { grid-column: 1 / -1; }
+  .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } .strip > div { border-left: 0; border-top: 1px solid var(--line); } .strip > div:nth-child(-n+2) { border-top: 0; }
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+td.acts { white-space: normal; min-width: 150px; max-width: 190px; text-align: left; }
+.acts button { margin: 1px 2px 1px 0; }
