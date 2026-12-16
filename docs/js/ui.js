@@ -64,14 +64,15 @@ export function sortBy(id, col) {
 }
 
 // columns: [{ h: heading, v: item => number | text | null }]. A column without v cannot be sorted.
-export function sortedTable({ id, columns, items, row, foot = "", empty = "Nothing here yet.", start = { col: 0, dir: 1 } }) {
+// sticky: 1 or 2 freezes the headings (and that many first columns) while you scroll.
+export function sortedTable({ id, columns, items, row, foot = "", empty = "Nothing here yet.", start = { col: 0, dir: 1 }, sticky = 0 }) {
   if (!items.length) return html`<p class="note">${empty}</p>`;
   const now = sorting[id] || start;
   const column = columns[now.col];
   let ordered = items;
   if (column?.v) {
     const probe = items.map(column.v).find((x) => x !== null && x !== undefined);
-    const dir = now.dir || (typeof probe === "string" ? 1 : -1);
+    const dir = now.dir || (typeof probe === "string" || column.asc ? 1 : -1);
     now.dir = dir;
     ordered = items.map((item, i) => [item, column.v(item), i]).sort((a, b) => {
       const empty1 = a[1] === null || a[1] === undefined || Number.isNaN(a[1]);
@@ -85,9 +86,9 @@ export function sortedTable({ id, columns, items, row, foot = "", empty = "Nothi
     const text = i > 0 && c.v && typeof items.map(c.v).find((x) => x !== null && x !== undefined && x !== "") === "string" && !c.right;
     if (!c.v) return html`<th>${c.h}</th>`;
     const on = i === now.col;
-    return html`<th class="${text ? "txt" : ""}" aria-sort="${on ? (now.dir > 0 ? "ascending" : "descending") : "none"}"><button class="sorter" data-action="sort" data-id="${id}|${i}">${c.h}${on ? (now.dir > 0 ? " ▲" : " ▼") : ""}</button></th>`;
+    return html`<th class="${text ? "txt" : ""}" title="${c.tip || ""}" aria-sort="${on ? (now.dir > 0 ? "ascending" : "descending") : "none"}"><button class="sorter" data-action="sort" data-id="${id}|${i}">${c.h}${on ? (now.dir > 0 ? " ▲" : " ▼") : ""}</button></th>`;
   });
-  return html`<div class="scroll"><table><thead><tr>${head}</tr></thead><tbody>${ordered.map(row)}${foot}</tbody></table></div>`;
+  return html`<div class="scroll${sticky ? ` sticky sticky-${sticky}` : ""}"><table><thead><tr>${head}</tr></thead><tbody>${ordered.map(row)}${foot}</tbody></table></div>`;
 }
 
 // ---- pop-up form ----
@@ -105,7 +106,7 @@ export function askForm(title, fields, submit, extra = {}) {
   paint(dialog, html`<form novalidate><h2>${title}</h2>${extra.intro ? html`<p class="note">${extra.intro}</p>` : ""}
     ${fields.map((f) => html`<label>${f.label}${control(f)}${f.hint ? html`<small>${f.hint}</small>` : ""}</label>`)}
     <p class="error" hidden></p>
-    <div class="row">${extra.remove ? html`<button type="button" data-remove>Delete</button>` : ""}
+    <div class="row">${extra.remove ? html`<button type="button" data-remove>${extra.removeLabel || "Delete"}</button>` : ""}
       <button type="button" data-close>Cancel</button><button class="primary">${extra.ok || "Save"}</button></div></form>`);
   const form = dialog.querySelector("form");
   const run = async (action) => {

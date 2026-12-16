@@ -1,8 +1,15 @@
 // Turns the Google Sheets export into the website's ledger.
-import { round, newId, taxClassFor, today, fundTaxClass } from "./calc.js";
+import { round, newId, taxClassFor, today, fundTaxClass, serialKey } from "./calc.js";
 
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const text = (v) => (v === undefined || v === null ? "" : String(v).trim());
+// A serial number may be typed as a number or as text ("12").
+// Serial numbers can carry a letter, like "43a", when a row was added later.
+export const serialNo = (v) => {
+  if (num(v) !== null) return v;
+  const t = text(v);
+  return /^\d+(\.0+)?$/.test(t) ? Number(t) : /^\d+[A-Za-z]{1,3}$/.test(t) ? t : null;
+};
 export const sheetDate = (v) =>
   num(v) === null ? "" : new Date(Date.UTC(1899, 11, 30) + Math.floor(v) * 86400000).toISOString().slice(0, 10);
 const symbolOf = (v) => text(v).replace(/^(NSE|BOM):/i, "").toUpperCase();
@@ -25,7 +32,7 @@ export function buildLedger(sheets) {
     if (row < 4 || !c.B || !num(c.L)) continue;
     const symbol = symbolOf(c.B);
     lots.push({
-      id: newId(), symbol, name: text(c.C), qty: c.L, price: Math.abs(num(c.D) ?? 0), charges: 0, serial: num(c.A),
+      id: newId(), symbol, name: text(c.C), qty: c.L, price: Math.abs(num(c.D) ?? 0), charges: 0, serial: serialNo(c.A),
       buyDate: sheetDate(c.Q), broker: canon(c.S), remarks: text(c.T), tracked: false, strategy: "", stopLoss: null, target: null, notes: "",
     });
     if (num(c.E) !== null) {
@@ -51,7 +58,7 @@ export function buildLedger(sheets) {
       unmatched.push({ symbol, qty: c.N, date, price });
       continue;
     }
-    Object.assign(lot, { tracked: true, strategy: text(c.T), stopLoss: num(c.M), pserial: num(c.A) });
+    Object.assign(lot, { tracked: true, strategy: text(c.T), stopLoss: num(c.M), pserial: serialNo(c.A) });
     // The Portfolio tab knows the real buying charges: cost per share then includes them.
     const charges = num(c.W) ?? 0;
     if (charges > 0 && num(c.E) !== null) Object.assign(lot, { charges, price: Math.abs(c.E) });
@@ -65,7 +72,7 @@ export function buildLedger(sheets) {
     const buyPrice = Math.abs(num(c.D) ?? num(c.C) ?? 0);
     const sellPrice = num(c.E) ?? num(c.F) ?? 0;
     sales.push({
-      id: newId(), symbol: "", name: text(c.B), qty: c.G, serial: num(c.A),
+      id: newId(), symbol: "", name: text(c.B), qty: c.G, serial: serialNo(c.A),
       buyCharges: round(Math.max(0, (buyPrice - rawBuy) * c.G), 2), sellCharges: round(Math.max(0, ((num(c.F) ?? sellPrice) - sellPrice) * c.G), 2),
       buyPrice, sellPrice,
       buyDate: sheetDate(c.O), sellDate: sheetDate(c.P), broker: canon(c.Q), strategy: text(c.R),
@@ -132,6 +139,7 @@ export function migrate(ledger) {
   ledger.classOverrides ||= {};
   ledger.flows ||= [];
   ledger.goals ||= [];
+  ledger.other ||= [];
   ledger.settings ||= { slabRate: 30 };
   for (const [key, value] of Object.entries({ expectedReturn: 12, inflation: 7, monthlyExpense: null, sipTarget: null })) ledger.settings[key] ??= value;
   const spelling = new Map(ledger.lots.map((l) => [l.broker.toLowerCase(), l.broker]));
@@ -166,28 +174,55 @@ export function mergeFundInfo(ledger, fresh) {
 }
 
 // Reads serial numbers, buying and selling charges and goals from a sheet. Everything typed on the site is kept.
+// Lots are matched from the most exact clue (symbol, date and quantity) to looser ones, so a changed quantity or date still finds its row.
 export function mergeSheetInfo(ledger, fresh) {
-  const takeFrom = (pool, key, done) => { const i = pool.findIndex((x) => key(x)); if (i >= 0) { done(pool[i]); pool.splice(i, 1); return true; } return false; };
-  const result = { serials: 0, charges: 0, goals: 0 };
-  const lotKey = (l) => `${l.symbol}|${l.buyDate}|${l.qty}`;
+  const result = { serials: 0, charges: 0, goals: 0, lots: ledger.lots.length, unmatched: 0 };
   const pool = [...fresh.lots];
-  for (const lot of ledger.lots) {
-    takeFrom(pool, (f) => lotKey(f) === lotKey(lot), (f) => {
-      if (f.serial !== null) { lot.serial = f.serial; result.serials++; }
-      if (f.pserial !== undefined) lot.pserial = f.pserial;
-      if (f.charges > 0 && !lot.charges) { lot.charges = f.charges; lot.price = f.price; result.charges++; }
-      if (f.remarks && !lot.remarks) lot.remarks = f.remarks;
-    });
+  const done = new Set();
+  const give = (lot, f, sameQty) => {
+    if (f.serial !== null && f.serial !== undefined) { lot.serial = f.serial; result.serials++; }
+    if (f.pserial !== undefined) lot.pserial = f.pserial;
+    if (sameQty && f.charges > 0 && !lot.charges) { lot.charges = f.charges; lot.price = f.price; result.charges++; }
+    if (f.remarks && !lot.remarks) lot.remarks = f.remarks;
+    done.add(lot);
+  };
+  const clues = [(l) => `${l.symbol}|${l.buyDate}|${l.qty}`, (l) => `${l.symbol}|${l.buyDate}`, (l) => `${l.symbol}|${l.qty}`];
+  clues.forEach((clue, tier) => {
+    for (const lot of ledger.lots) {
+      if (done.has(lot)) continue;
+      const i = pool.findIndex((f) => clue(f) === clue(lot));
+      if (i < 0) continue;
+      give(lot, pool[i], tier !== 1 || pool[i].qty === lot.qty);
+      pool.splice(i, 1);
+    }
+  });
+  // Same share, still unmatched: pair the rest in date order, then fall back on the share's first serial number.
+  for (const symbol of new Set(ledger.lots.filter((l) => !done.has(l)).map((l) => l.symbol))) {
+    const mine = ledger.lots.filter((l) => l.symbol === symbol && !done.has(l)).sort((a, b) => a.buyDate.localeCompare(b.buyDate));
+    const theirs = pool.filter((f) => f.symbol === symbol).sort((a, b) => a.buyDate.localeCompare(b.buyDate));
+    mine.forEach((lot, k) => { if (theirs[k]) { give(lot, theirs[k], false); pool.splice(pool.indexOf(theirs[k]), 1); } });
+    const first = fresh.lots.filter((f) => f.symbol === symbol && f.serial !== null).map((f) => f.serial).sort((a, b) => serialKey(a) - serialKey(b));
+    for (const lot of mine) if (!done.has(lot) && first.length) { lot.serial = first[0]; result.serials++; done.add(lot); }
   }
+  result.unmatched = ledger.lots.filter((l) => !done.has(l)).length;
   const salePool = [...fresh.sales];
-  const saleKey = (s) => `${s.name}|${s.buyDate}|${s.sellDate}|${s.qty}`;
-  for (const sale of ledger.sales) {
-    takeFrom(salePool, (f) => saleKey(f) === saleKey(sale), (f) => {
-      if (f.serial !== null) { sale.serial = f.serial; result.serials++; }
-      if (!sale.buyCharges && f.buyCharges) { sale.buyCharges = f.buyCharges; result.charges++; }
-      if (!sale.sellCharges && f.sellCharges) sale.sellCharges = f.sellCharges;
-    });
-  }
+  const saleClues = [(s) => `${s.name}|${s.buyDate}|${s.sellDate}|${s.qty}`, (s) => `${s.name}|${s.sellDate}|${s.qty}`, (s) => `${s.name}|${s.buyDate}|${s.sellDate}`];
+  const soldDone = new Set();
+  saleClues.forEach((clue, tier) => {
+    for (const sale of ledger.sales) {
+      if (soldDone.has(sale) || sale.fund) continue;
+      const i = salePool.findIndex((f) => clue(f) === clue(sale));
+      if (i < 0) continue;
+      const f = salePool[i];
+      if (f.serial !== null && f.serial !== undefined) { sale.serial = f.serial; result.serials++; }
+      if (tier !== 2 || f.qty === sale.qty) {
+        if (!sale.buyCharges && f.buyCharges) { sale.buyCharges = f.buyCharges; result.charges++; }
+        if (!sale.sellCharges && f.sellCharges) sale.sellCharges = f.sellCharges;
+      }
+      soldDone.add(sale);
+      salePool.splice(i, 1);
+    }
+  });
   if (!ledger.goals.length && fresh.goals.length) {
     ledger.goals = fresh.goals;
     for (const key of ["expectedReturn", "inflation", "monthlyExpense", "sipTarget"]) if (fresh.settings[key] !== null) ledger.settings[key] = fresh.settings[key];

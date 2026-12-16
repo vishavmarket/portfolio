@@ -1,9 +1,11 @@
 // What the page currently knows. Everything here lives only in memory.
 import { TIERS } from "./calc.js";
 
+const remembered = (key, fallback) => { try { return localStorage.getItem(key) || fallback; } catch { return fallback; } };
+
 export const state = {
   password: "", ledger: null, sha: null, prices: {}, classes: {}, history: {}, strength: {},
-  tab: "Stocks", open: new Set(), broker: "*", soldBroker: "*", fundPlatform: "*", fyBroker: "*", fyType: "all", chartRange: "all", curve: {}, year: "", brokerYear: "", tier: "sector", period: "today",
+  tab: "Stocks", lastTab: {}, headerStyle: remembered("portfolio-header", "summary"), ledgerPlatform: "*", sipPlatform: "*", open: new Set(), broker: "*", soldBroker: "*", fundPlatform: "*", fyBroker: "*", chartRange: "all", curve: {}, year: "", brokerYear: "", tier: "sector", period: "today",
   unsaved: false, busy: false,
 };
 

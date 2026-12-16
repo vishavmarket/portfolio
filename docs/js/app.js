@@ -1,6 +1,6 @@
 import { encryptJSON, decryptJSON } from "./crypto.js";
 import { readWorkbook } from "./xlsx.js";
-import { buildLedger, mergeSheetInfo, migrate, mergeFundInfo } from "./importer.js";
+import { buildLedger, mergeSheetInfo, migrate, mergeFundInfo, serialNo } from "./importer.js";
 import { rowsFromFile, matchTransactions, templateCSV } from "./csv.js";
 import * as gh from "./github.js";
 import {
@@ -8,7 +8,8 @@ import {
 } from "./calc.js";
 import { html, raw, paint, money, price, date, sum, toast, askForm, hooks, dialog, sortBy, button, signed } from "./ui.js";
 import { state, quotes, navs, classOf, companyName } from "./state.js";
-import { views, brokerNames } from "./views.js";
+import { views, menu, brokerNames } from "./views.js";
+import { KINDS } from "./other.js";
 import { loadClassification } from "./classes.js";
 
 const TOKEN_KEY = "portfolio-token";
@@ -35,9 +36,11 @@ async function change(edit) {
 
 function render() {
   const when = state.prices.updatedAt ? `Prices updated ${new Date(state.prices.updatedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : `Prices as saved in your sheet (${date(state.ledger.importedOn)})`;
-  paint(app, html`<header><div><h1>Portfolio Tracker</h1><small>${when}</small></div>
+  const group = menu.find((g) => g.tabs.some(([id]) => id === state.tab));
+  paint(app, html`<header><div class="title"><h1>Portfolio Tracker</h1><small>${when}</small></div>
+      <nav class="top">${menu.map((g) => html`<button class="${g === group ? "on" : ""}" data-action="group" data-id="${g.name}">${g.name}</button>`)}<button class="help${state.tab === "Help" ? " on" : ""}" data-action="tab" data-id="Help">Help</button></nav>
       <div class="row">${button(state.busy ? "Fetching…" : "↻ Refresh", "refresh", "", "primary")}${installPrompt ? button("Install app", "install", "", "") : ""}${button("Settings", "settings", "", "")}${button("Lock", "lock", "", "")}</div></header>
-    <nav>${Object.keys(views).map((name) => html`<button class="${name === state.tab ? "on" : ""}${name === "Help" ? " help" : ""}" data-action="tab" data-id="${name}">${name}</button>`)}</nav>
+    ${group && group.tabs.length > 1 ? html`<nav class="sub">${group.tabs.map(([id, label]) => html`<button class="${id === state.tab ? "on" : ""}" data-action="tab" data-id="${id}">${label}</button>`)}</nav>` : ""}
     ${state.unsaved ? html`<div class="banner"><b>Not saved.</b> Add your GitHub token in Settings, or these changes are lost when the page closes.</div>` : ""}
     ${views[state.tab]()}`);
 }
@@ -136,7 +139,13 @@ function reviewTxns({ good, bad, skipped }) {
 
 // ---- actions ----
 const actions = {
-  tab: (id) => { state.tab = id; render(); },
+  tab: (id) => {
+    state.tab = id;
+    const group = menu.find((g) => g.tabs.some(([tab]) => tab === id));
+    if (group) state.lastTab[group.name] = id;
+    render();
+  },
+  group: (name) => { const group = menu.find((g) => g.name === name); state.tab = state.lastTab[name] || group.tabs[0][0]; render(); },
   toggle: (id) => { state.open.has(id) ? state.open.delete(id) : state.open.add(id); render(); },
   sort: (id) => { const [table, col] = id.split("|"); sortBy(table, Number(col)); render(); },
   lock: () => location.reload(),
@@ -200,7 +209,7 @@ const actions = {
       numberField("base", "Price per share before charges", round(lot.price - charges / lot.qty, 4)),
       numberField("charges", "Total buy charges", charges, { optional: true, hint: "Brokerage, taxes and fees for this lot. Cost per share = price + charges ÷ quantity." }),
       { name: "broker", label: "Broker", value: lot.broker, optional: true, suggest: brokerNames().filter(Boolean) },
-      numberField("serial", "Serial number", lot.serial ?? "", { optional: true, hint: "Same as in your sheet; used to sort." }),
+      { name: "serial", label: "Serial number", value: lot.serial ?? "", optional: true, hint: "Same as in your sheet (for example 12 or 12a); used to sort." },
       yesNo("tracked", "Track this pick", lot.tracked), { name: "strategy", label: "Strategy", value: lot.strategy, optional: true, suggest: strategies() },
       numberField("stopLoss", "Stop loss price", lot.stopLoss ?? "", { optional: true }), numberField("target", "Target price", lot.target ?? "", { optional: true }),
       { name: "remarks", label: "Remarks", value: lot.remarks || "", optional: true }, { name: "notes", label: "Why you bought", value: lot.notes || "", optional: true },
@@ -210,7 +219,7 @@ const actions = {
       const cost = round(positive(v.base, "Price") + total / qty, 4);
       if (v.stopLoss && v.stopLoss >= cost) throw new Error("The stop loss should be below your buying price.");
       const { base, ...rest } = v;
-      return change((l) => Object.assign(l.lots.find((x) => x.id === id), { ...rest, symbol: v.symbol.toUpperCase(), qty, price: cost, charges: total, serial: v.serial || null, tracked: v.tracked === "Yes" }));
+      return change((l) => Object.assign(l.lots.find((x) => x.id === id), { ...rest, symbol: v.symbol.toUpperCase(), qty, price: cost, charges: total, serial: serialNo(v.serial), tracked: v.tracked === "Yes" }));
     }, { remove: () => change((l) => { l.lots = l.lots.filter((x) => x.id !== id); }) });
   },
 
@@ -222,14 +231,14 @@ const actions = {
       numberField("buyCharges", "Total buy charges", buyCharges, { optional: true }),
       numberField("sellBase", "Sell price per share before charges", round(sale.sellPrice + sellCharges / sale.qty, 4)), numberField("sellCharges", "Total sell charges", sellCharges, { optional: true, hint: "Brokerage, STT and other fees on the sale." }),
       dateField("buyDate", "Purchase date", sale.buyDate), dateField("sellDate", "Sale date", sale.sellDate), { name: "broker", label: "Broker", value: sale.broker, optional: true, suggest: brokerNames().filter(Boolean) },
-      numberField("serial", "Serial number", sale.serial ?? "", { optional: true }),
+      { name: "serial", label: "Serial number", value: sale.serial ?? "", optional: true },
       { name: "taxClass", label: "Taxed as", options: [{ value: "equity", label: "Equity" }, { value: "other", label: "Other asset" }, { value: "slab", label: "Debt fund (slab rate)" }], value: sale.taxClass },
       yesNo("excluded", "Leave out of profit and tax", sale.excluded), { name: "note", label: "Note", value: sale.note, optional: true },
     ], (v) => {
       const qty = positive(v.qty, "Quantity");
       const { buyBase, sellBase, ...rest } = v;
       return change((l) => Object.assign(l.sales.find((x) => x.id === id), {
-        ...rest, qty, buyCharges: v.buyCharges || 0, sellCharges: v.sellCharges || 0, serial: v.serial || null, excluded: v.excluded === "Yes",
+        ...rest, qty, buyCharges: v.buyCharges || 0, sellCharges: v.sellCharges || 0, serial: serialNo(v.serial), excluded: v.excluded === "Yes",
         buyPrice: round(positive(buyBase, "Buy price") + (v.buyCharges || 0) / qty, 4), sellPrice: round(positive(sellBase, "Sell price") - (v.sellCharges || 0) / qty, 4),
       }));
     }, { remove: () => change((l) => { l.sales = l.sales.filter((x) => x.id !== id); }) });
@@ -277,6 +286,50 @@ const actions = {
     numberField("expectedReturn", "Expected return per year (%)", state.ledger.settings.expectedReturn), numberField("inflation", "Inflation per year (%)", state.ledger.settings.inflation),
     numberField("monthlyExpense", "Monthly expenses today", state.ledger.settings.monthlyExpense ?? "", { optional: true }), numberField("sipTarget", "Monthly SIP target", state.ledger.settings.sipTarget ?? "", { optional: true }),
   ], (v) => change((l) => { Object.assign(l.settings, { expectedReturn: v.expectedReturn, inflation: v.inflation, monthlyExpense: v.monthlyExpense || null, sipTarget: v.sipTarget || null }); })),
+
+  "add-sip": () => {
+    if (!state.ledger.funds.length) return toast("Add a fund first (Mutual Funds, My MF).");
+    askForm("Add a SIP", [
+      { name: "fund", label: "Fund", options: state.ledger.funds.map((f) => ({ value: f.id, label: `${f.house} ${f.name}` })) },
+      numberField("amount", "SIP amount per month", ""), numberField("day", "Day of the month", "", { optional: true, hint: "1 to 31" }), dateField("start", "Started on"),
+    ], (v) => {
+      positive(v.amount, "SIP amount");
+      if (v.day && (v.day < 1 || v.day > 31)) throw new Error("The day must be between 1 and 31.");
+      return change((l) => l.funds.find((f) => f.id === v.fund).sips.push({ day: v.day || null, amount: v.amount, start: v.start, revised: "" }));
+    }, { ok: "Add" });
+  },
+
+  "edit-sip": (key) => {
+    const [fundId, index] = key.split("|");
+    const f = fundOf(fundId);
+    const sip = f.sips[Number(index)];
+    askForm(`SIP: ${f.house} ${f.name}`, [
+      numberField("amount", "SIP amount per month", sip.amount), numberField("day", "Day of the month", sip.day ?? "", { optional: true, hint: "1 to 31" }),
+      dateField("start", "Started on", sip.start || "", { optional: true }), dateField("revised", "Amount last changed on", sip.revised || "", { optional: true, hint: "Left empty, it becomes today if you change the amount." }),
+    ], (v) => {
+      positive(v.amount, "SIP amount");
+      if (v.day && (v.day < 1 || v.day > 31)) throw new Error("The day must be between 1 and 31.");
+      return change((l) => Object.assign(l.funds.find((x) => x.id === fundId).sips[Number(index)], { amount: v.amount, day: v.day || null, start: v.start || "", revised: v.revised || (v.amount !== sip.amount ? today() : sip.revised || "") }));
+    }, { removeLabel: "Stop this SIP", remove: () => change((l) => { l.funds.find((x) => x.id === fundId).sips.splice(Number(index), 1); }) });
+  },
+
+  other: (id) => {
+    const old = id ? state.ledger.other.find((o) => o.id === id) : null;
+    askForm(old ? `Edit ${old.name}` : "Add an investment", [
+      { name: "name", label: "Name", value: old?.name || "", hint: "For example HDFC Bank FD 2027." }, { name: "kind", label: "Type", options: KINDS, value: old?.kind || "Fixed deposit" },
+      { name: "institution", label: "Held with", value: old?.institution || "", optional: true, hint: "Bank, post office or company." },
+      numberField("invested", "Amount invested", old?.invested ?? ""), numberField("rate", "Interest rate per year (%)", old?.rate ?? "", { optional: true }),
+      dateField("start", "Started on", old ? old.start : today(), { optional: true }), dateField("maturity", "Matures on", old?.maturity || "", { optional: true }),
+      numberField("value", "Value today", old?.value ?? "", { optional: true, hint: "Leave empty to have it worked out from the rate and dates." }),
+      { name: "note", label: "Note", value: old?.note || "", optional: true },
+    ], (v) => {
+      if (!v.name) throw new Error("Give the investment a name.");
+      positive(v.invested, "Amount invested");
+      if (v.start && v.maturity && v.maturity <= v.start) throw new Error("The maturity date must be after the start date.");
+      const item = { name: v.name, kind: v.kind, institution: v.institution, invested: v.invested, rate: v.rate || null, start: v.start || "", maturity: v.maturity || "", value: v.value || null, note: v.note };
+      return change((l) => { l.other ||= []; if (old) Object.assign(l.other.find((o) => o.id === id), item); else l.other.push({ id: newId(), ...item }); });
+    }, old ? { remove: () => change((l) => { l.other = l.other.filter((o) => o.id !== id); }) } : { ok: "Add" });
+  },
 
   classify: (symbol) => {
     const c = classOf(symbol);
@@ -378,7 +431,7 @@ const actions = {
     const fresh = buildLedger(await readWorkbook(await v.file.arrayBuffer()));
     let result, more;
     await change((l) => { result = mergeFundInfo(l, fresh); more = mergeSheetInfo(l, fresh); });
-    toast(`Funds updated: ${result.updated}${result.added ? `, new ${result.added}` : ""}. Serial numbers: ${more.serials}. Charges: ${more.charges}.${more.goals ? ` Goals: ${more.goals}.` : ""} Your own entries were kept.`);
+    toast(`Funds updated: ${result.updated}${result.added ? `, new ${result.added}` : ""}. Serial numbers set on ${more.serials} entries${more.unmatched ? ` (${more.unmatched} of ${more.lots} stock lots had no match in the sheet)` : ""}. Charges: ${more.charges}.${more.goals ? ` Goals: ${more.goals}.` : ""} Your own entries were kept.`);
   }, { ok: "Update", intro: "Reads fund details (categories, SIP dates, returns, platforms), serial numbers, charges and goals. Everything you typed on the site is kept; goals are read only if you have none." }),
 
   slab: () => askForm("Your income-tax slab rate", [numberField("slabRate", "Rate in %", state.ledger.settings.slabRate)], (v) => change((l) => { l.settings.slabRate = v.slabRate; })),
@@ -455,7 +508,11 @@ app.addEventListener("click", (event) => {
 });
 app.addEventListener("change", (event) => {
   const key = event.target.dataset.change;
-  if (key) { state[key] = event.target.value; render(); }
+  if (key) {
+    state[key] = event.target.value;
+    if (key === "headerStyle") { try { localStorage.setItem("portfolio-header", state[key]); } catch { /* the choice is simply not remembered */ } }
+    render();
+  }
 });
 dialog.addEventListener("close", () => { dialog.onclick = null; });
 
@@ -546,7 +603,7 @@ function review(ledger, replacing, password, token) {
       if (token) await keepToken(token);
       if (gh.hasToken()) state.sha = await gh.writeFile("ledger.enc", await encryptJSON(ledger, password), state.sha);
       else state.unsaved = true;
-      if (replacing) { ledger.flows = state.ledger.flows || []; ledger.classOverrides = state.ledger.classOverrides || {}; if (state.ledger.goals?.length) ledger.goals = state.ledger.goals; }
+      if (replacing) { ledger.flows = state.ledger.flows || []; ledger.classOverrides = state.ledger.classOverrides || {}; if (state.ledger.goals?.length) ledger.goals = state.ledger.goals; ledger.other = state.ledger.other || []; }
       state.ledger = ledger;
       state.tab = "Stocks";
       render();

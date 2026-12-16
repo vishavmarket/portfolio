@@ -387,3 +387,11 @@ export function profitByYear(sales, keyOf = () => "All") {
   });
   return { years, rows };
 }
+
+// A number to sort serial numbers by: 7 comes before 7a, which comes before 8.
+export function serialKey(v) {
+  if (v === null || v === undefined || v === "") return null;
+  if (typeof v === "number") return v;
+  const m = /^(\d+)(.*)$/.exec(String(v).trim());
+  return m ? Number(m[1]) + (m[2] ? (m[2].toLowerCase().charCodeAt(0) - 96) / 100 : 0) : null;
+}
