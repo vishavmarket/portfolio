@@ -7,6 +7,7 @@ import {
   round, newId, today, summarise, groupBy, sellShares, splitShares, bonusShares, fundState, fundPosition, fundTaxClass, nextSipDate, TXN_TYPES, BUY_TYPES,
   nextSerial,
 } from "./calc.js";
+import { SETUPS, EXIT_REASONS, MISTAKES, splitTags } from "./journal.js";
 import { html, raw, paint, money, price, date, sum, toast, askForm, hooks, dialog, sortBy, button, signed } from "./ui.js";
 import { state, quotes, navs, classOf, companyName } from "./state.js";
 import { views, menu, brokerNames } from "./views.js";
@@ -50,6 +51,7 @@ hooks.render = render;
 // ---- helpers for forms ----
 const dateField = (name, label, value = today(), extra = {}) => ({ name, label, type: "date", value, ...extra });
 const numberField = (name, label, value, extra = {}) => ({ name, label, type: "number", value, ...extra });
+const confidenceOf = (v) => { if (v === null || v === undefined || v === "") return null; if (!(v >= 1 && v <= 5)) throw new Error("Confidence must be from 1 to 5."); return Math.round(v); };
 const yesNo = (name, label, value) => ({ name, label, value: value ? "Yes" : "No", options: ["No", "Yes"] });
 // A price can be given as the price before charges plus the total charges, or typed directly as the price after charges.
 // If the "after charges" box was changed, that price wins and the charges are the difference.
@@ -179,6 +181,8 @@ const actions = {
       { name: "strategy", label: "Strategy", value: same?.strategy || "", optional: true, suggest: strategies(), hint: "For example Momentum or Long term." },
       numberField("stopLoss", "Stop loss price", "", { optional: true }), numberField("target", "Target price", "", { optional: true }),
       { name: "notes", label: "Why you bought", optional: true },
+      { name: "setup", label: "Setup (for your journal)", value: same?.setup || "", optional: true, suggest: SETUPS, hint: "For example Breakout or Pullback." },
+      numberField("confidence", "Confidence, 1 to 5", "", { optional: true, hint: "How sure you are about this trade. 5 is very sure." }),
     ], async (v) => {
       const sym = v.symbol.toUpperCase().replace(/^(NSE|BOM):/, "");
       if (!/^[A-Z0-9&-]{1,20}$/.test(sym)) throw new Error("Enter the NSE symbol, like TCS.");
@@ -186,9 +190,10 @@ const actions = {
       const qty = positive(v.qty, "Quantity");
       const cost = round(positive(v.price, "Price") + (v.charges || 0) / qty, 4);
       if (v.stopLoss && v.stopLoss >= cost) throw new Error("The stop loss should be below your buying price.");
+      const confidence = confidenceOf(v.confidence);
       await change((l) => l.lots.push({
         id: newId(), symbol: sym, name: v.name || l.lots.find((x) => x.symbol === sym)?.name || companyName(sym), qty, price: cost, charges: v.charges || 0, serial: nextSerial(l.lots), buyDate: v.buyDate, broker: v.broker,
-        remarks: "", strategy: v.strategy, stopLoss: v.stopLoss, target: v.target, notes: v.notes,
+        remarks: "", strategy: v.strategy, stopLoss: v.stopLoss, target: v.target, notes: v.notes, setup: v.setup || "", confidence, link: "",
       }));
       state.open.add(sym);
       toast(`Added ${qty} ${sym}. Press Refresh to fetch its price and sector.`);
@@ -200,10 +205,12 @@ const actions = {
     askForm(`Sell ${symbol}`, [
       { name: "broker", label: "Broker", options: brokers, value: brokers[0].value }, numberField("qty", "Quantity"),
       numberField("price", "Sell price per share", quotes()[symbol]?.price), dateField("date", "Sale date"),
-      numberField("charges", "Total sell charges", 0, { optional: true, hint: "Brokerage, STT and other fees." }), { name: "reason", label: "Reason or strategy", optional: true },
+      numberField("charges", "Total sell charges", 0, { optional: true, hint: "Brokerage, STT and other fees." }), { name: "reason", label: "Strategy", optional: true, hint: "Leave empty to keep the strategy of the shares." },
+      { name: "exitReason", label: "Reason for selling", options: EXIT_REASONS.map((r) => ({ value: r, label: r || "Not stated" })), value: "" },
+      { name: "lesson", label: "Lesson from this trade", optional: true },
     ], async (v) => {
       notFuture(v.date, "Sale date");
-      await change((l) => sellShares(l, { symbol, broker: v.broker, qty: positive(v.qty, "Quantity"), price: positive(v.price, "Price"), date: v.date, charges: v.charges || 0, reason: v.reason }));
+      await change((l) => sellShares(l, { symbol, broker: v.broker, qty: positive(v.qty, "Quantity"), price: positive(v.price, "Price"), date: v.date, charges: v.charges || 0, reason: v.reason, exitReason: v.exitReason, lesson: v.lesson }));
       toast("Moved to Sold, oldest purchases first.");
     }, { ok: "Sell" });
   },
@@ -262,6 +269,76 @@ const actions = {
       }));
     }, { remove: () => change((l) => { l.sales = l.sales.filter((x) => x.id !== id); }) });
   },
+
+  // Trading journal: the plan before a trade (open lots) ...
+  "journal-lot": (id) => {
+    const lot = state.ledger.lots.find((l) => l.id === id);
+    askForm(`Journal: ${lot.symbol}, bought ${lot.buyDate}`, [
+      { name: "setup", label: "Setup", value: lot.setup || "", optional: true, suggest: SETUPS, hint: "The kind of trade, for example Breakout." },
+      numberField("confidence", "Confidence, 1 to 5", lot.confidence ?? "", { optional: true }),
+      numberField("stopLoss", "Stop loss price", lot.stopLoss ?? "", { optional: true }), numberField("target", "Target price", lot.target ?? "", { optional: true }),
+      { name: "notes", label: "Why you bought", value: lot.notes || "", optional: true },
+      { name: "link", label: "Chart link", value: lot.link || "", optional: true, hint: "Paste a TradingView chart link if you like (starting with https://)." },
+    ], (v) => {
+      if (v.stopLoss && v.stopLoss >= lot.price) throw new Error("The stop loss should be below your buying price.");
+      if (v.link && !/^https?:\/\//i.test(v.link)) throw new Error("The link should start with https://");
+      const confidence = confidenceOf(v.confidence);
+      return change((l) => Object.assign(l.lots.find((x) => x.id === id), { setup: v.setup || "", confidence, stopLoss: v.stopLoss, target: v.target, notes: v.notes, link: v.link || "" }));
+    });
+  },
+
+  // ... and the review after it (sold trades).
+  "journal-sale": (id) => {
+    const s = state.ledger.sales.find((x) => x.id === id);
+    askForm(`Journal: ${s.name}, sold ${s.sellDate}`, [
+      { name: "setup", label: "Setup", value: s.setup || "", optional: true, suggest: SETUPS },
+      numberField("confidence", "Confidence, 1 to 5", s.confidence ?? "", { optional: true }),
+      numberField("stopLoss", "Stop loss you had planned", s.stopLoss ?? "", { optional: true, hint: "Used to work out R, the gain compared with the risk you planned." }), numberField("target", "Target you had planned", s.target ?? "", { optional: true }),
+      { name: "why", label: "Why you bought", value: s.why || "", optional: true },
+      { name: "exitReason", label: "Reason for selling", options: EXIT_REASONS.map((r) => ({ value: r, label: r || "Not stated" })), value: s.exitReason || "" },
+      { name: "mistakes", label: "Mistakes", value: (s.mistakes || []).join(", "), optional: true, hint: `Separate with commas. For example: ${MISTAKES.slice(0, 3).join(", ")}. Other choices: ${MISTAKES.slice(3).join(", ")}.` },
+      { name: "lesson", label: "Lesson", value: s.lesson || "", optional: true },
+      { name: "link", label: "Chart link", value: s.link || "", optional: true, hint: "A TradingView link starting with https://" },
+    ], (v) => {
+      if (v.stopLoss && v.stopLoss >= s.buyPrice) throw new Error("The stop loss should be below your buying price.");
+      if (v.link && !/^https?:\/\//i.test(v.link)) throw new Error("The link should start with https://");
+      const confidence = confidenceOf(v.confidence);
+      return change((l) => Object.assign(l.sales.find((x) => x.id === id), { setup: v.setup || "", confidence, stopLoss: v.stopLoss, target: v.target, why: v.why, exitReason: v.exitReason, mistakes: splitTags(v.mistakes), lesson: v.lesson, link: v.link || "" }));
+    });
+  },
+
+  // Dividends received on a stock or a fund.
+  dividend: (id) => {
+    const L = state.ledger;
+    const old = id ? (L.dividends || []).find((d) => d.id === id) : null;
+    const names = [...symbols(), ...Array.from(new Set(L.sales.filter((s) => !s.fund && s.symbol).map((s) => s.symbol)))];
+    const options = Array.from(new Set(names)).sort();
+    const fundNames = L.funds.map((f) => `${f.house} ${f.name}`.trim());
+    askForm(old ? "Edit dividend" : "Add a dividend", [
+      { name: "holding", label: "Stock symbol or fund", value: old?.kind === "fund" ? old.name : old?.symbol || "", suggest: [...options, ...fundNames], hint: "Start typing and choose from the list, for example ITC or a fund name." },
+      dateField("date", "Date received", old?.date), numberField("amount", "Amount that reached your account", old?.amount ?? "", { hint: "In rupees, after any tax the company deducted." }),
+      { name: "broker", label: "Trading account or platform", value: old?.broker ?? "", optional: true, suggest: brokerNames().filter(Boolean), hint: "Leave empty to use the account of the shares." },
+      { name: "note", label: "Note", value: old?.note || "", optional: true },
+    ], async (v) => {
+      notFuture(v.date, "Date");
+      const text = v.holding.trim().toLowerCase();
+      const fund = L.funds.find((f) => `${f.house} ${f.name}`.trim().toLowerCase() === text);
+      const symbol = options.find((s) => s.toLowerCase() === text.replace(/^(nse|bom):/, ""));
+      if (!fund && !symbol) throw new Error("Choose a stock symbol or fund from the list.");
+      const broker = v.broker || (fund ? fund.platform : L.lots.find((l) => l.symbol === symbol)?.broker || L.sales.find((s) => s.symbol === symbol)?.broker) || "";
+      const entry = fund
+        ? { kind: "fund", fundId: fund.id, symbol: "", name: `${fund.house} ${fund.name}`.trim() }
+        : { kind: "stock", symbol, name: L.lots.find((l) => l.symbol === symbol)?.name || L.sales.find((s) => s.symbol === symbol)?.name || symbol };
+      const row = { ...entry, date: v.date, amount: positive(v.amount, "Amount"), broker, note: v.note };
+      await change((l) => {
+        l.dividends ||= [];
+        if (old) Object.assign(l.dividends.find((d) => d.id === id), row); else l.dividends.push({ id: newId(), ...row });
+      });
+      toast("Saved.");
+    }, old ? { remove: () => change((l) => { l.dividends = l.dividends.filter((d) => d.id !== id); }) } : {});
+  },
+
+  print: () => window.print(),
 
   // Money put into or taken out of a trading account.
   flow: (id) => {

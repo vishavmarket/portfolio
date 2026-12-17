@@ -83,7 +83,7 @@ export function groupBy(list, key) {
 export const salePnl = (sale) => (sale.excluded ? 0 : (sale.sellPrice - sale.buyPrice) * sale.qty);
 
 // Sell oldest lots first within one broker (demat account).
-export function sellShares(ledger, { symbol, broker, qty, price, date, charges = 0, reason = "" }) {
+export function sellShares(ledger, { symbol, broker, qty, price, date, charges = 0, reason = "", exitReason = "", lesson = "" }) {
   const lots = ledger.lots
     .filter((l) => l.symbol === symbol && l.broker === broker && l.buyDate <= date)
     .sort((a, b) => a.buyDate.localeCompare(b.buyDate));
@@ -101,6 +101,8 @@ export function sellShares(ledger, { symbol, broker, qty, price, date, charges =
       id: newId(), symbol, name: lot.name || symbol, qty: take, buyPrice: lot.price, sellPrice: net, buyCharges, sellCharges: round(charges * (take / qty), 4), serial: serial++,
       buyDate: lot.buyDate, sellDate: date, broker, strategy: reason || lot.strategy, excluded: false, note: "",
       taxClass: taxClassFor(symbol),
+      // what the trade looked like when it was planned, for the journal
+      stopLoss: lot.stopLoss ?? null, target: lot.target ?? null, why: lot.notes || "", setup: lot.setup || "", confidence: lot.confidence ?? null, link: lot.link || "", exitReason, lesson, mistakes: [],
     });
     lot.charges = round((lot.charges || 0) - buyCharges, 4);
     lot.qty = round(lot.qty - take, 4);
@@ -284,11 +286,12 @@ export function brokerStats(ledger, quotes, allSold) {
     const sold = sales.filter((s) => s.broker === name && !s.excluded);
     const held = summarise(lots, quotes);
     const booked = sum(sold, salePnl);
+    const dividends = (ledger.dividends || []).filter((d) => d.kind !== "fund" && d.broker === name);
     return {
       name, lots: lots.length, trades: sold.length, ...held,
       booked, bookedCost: sum(sold, (s) => s.buyPrice * s.qty), bookedXirr: xirr(saleFlows(sold)),
       total: held.gain + booked,
-      overallXirr: xirr([...lotFlows(lots, quotes), ...saleFlows(sold)]),
+      dividends: sum(dividends, (d) => d.amount), overallXirr: xirr([...lotFlows(lots, quotes), ...saleFlows(sold), ...dividends.map((d) => ({ date: d.date, amount: d.amount }))]),
     };
   });
 }

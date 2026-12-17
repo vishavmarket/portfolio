@@ -171,3 +171,11 @@ tr.picked td { background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
 .probe-tip text { fill: var(--text); font-size: 9.5px; }
 .probe-tip .tip-date { font-weight: 600; }
 .probe-tip .tip-value { fill: var(--accent); font-weight: 600; }
+
+/* Printing the report */
+@media print {
+  header, nav, .banner, .toast, button:not(.sorter), select, .search, input { display: none !important; }
+  body { background: #fff; }
+  .card { break-inside: avoid; box-shadow: none; }
+  .scroll { max-height: none !important; overflow: visible !important; }
+}

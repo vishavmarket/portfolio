@@ -1,7 +1,7 @@
 // The tabs. Each view returns HTML; buttons carry data-action names that app.js handles.
 import {
   summarise, groupBy, serialKey, salePnl, taxByYear, BUCKETS, isLongTerm, financialYear, xirr, today, LTCG_EXEMPTION, dayChange,
-  fundState, allSales, brokerStats, profitByYear, termOf, platformMoney, rankStrength, chartUrl, sectorStats, sectorsFromHistory, rankDay, nextSipDate, monthsBetween, TIERS, saleFlows,
+  fundState, allSales, brokerStats, lotFlows, profitByYear, termOf, platformMoney, rankStrength, chartUrl, sectorStats, sectorsFromHistory, rankDay, nextSipDate, monthsBetween, TIERS, saleFlows,
 } from "./calc.js";
 import {
   html, raw, Safe, tone, money, price, whole0, price1, percent, rate, signed, date, sum, stat, button, bars, select, sortedTable, chartLink, lineChart,
@@ -10,6 +10,8 @@ import { state, quotes, navs, classOf, historyDays, companyName } from "./state.
 import { stockCurve, fundCurve, fundSnapshots } from "./curve.js";
 import { goalRow } from "./goals.js";
 import { otherState } from "./other.js";
+import { stockDividends, dividendFlows } from "./journal.js";
+import { dividendsView, journalView, reportView, dividendTaxCard } from "./views_more.js";
 
 const term = (buyDate) => (isLongTerm(buyDate, today()) ? "Long" : "Short");
 const brokerLabel = (b) => b || "Not set";
@@ -112,8 +114,9 @@ function stocksHeader(total, dayPct) {
   const todayInvested = total.invested ? total.day / total.invested : null;
   const items = [
     ["Amount invested", money(total.invested), ""], ["Current value", money(total.value), ""], ["Gain / loss", signed(total.gain), "Value minus amount invested"], ["Absolute return", signed(total.returnPct, percent), "Gain on amount invested"],
-    ["Today's change (₹)", signed(total.day), "Latest price against previous close"], ["Today's change (%)", signed(dayPct, percent), "Against yesterday's value"], ["Change vs invested (%)", signed(todayInvested, percent), "Today's change on the amount invested"], ["XIRR", rate(total.xirr), "Yearly return counting dates"],
+    ["Today's change (₹)", signed(total.day), "Latest price against previous close"], ["Today's change (%)", signed(dayPct, percent), "Against yesterday's value"], ["Change vs invested (%)", signed(todayInvested, percent), "Today's change on the amount invested"], ["XIRR", rate(total.xirr), total.dividends ? "Yearly return counting dates, including dividends" : "Yearly return counting dates"],
   ];
+  if (total.dividends) items.push(["Dividends received", money(total.dividends), "Not part of the gain above, but counted in the XIRR"]);
   if (state.headerStyle === "strip") return html`<div class="card strip">${items.map(([label, value, tip]) => html`<div title="${tip}"><small>${label}</small><b>${value}</b></div>`)}</div>`;
   if (state.headerStyle === "tiles") return html`<div class="tiles">${items.map(([label, value, tip]) => html`<div class="card" title="${tip}"><small>${label}</small><b>${value}</b></div>`)}</div>`;
   const base = Math.max(total.value, total.invested) || 1;
@@ -125,7 +128,7 @@ function stocksHeader(total, dayPct) {
     <div class="card"><small>Today's change</small><b class="mid">${signed(total.day)}</b>
       <p class="pairs"><span>${signed(dayPct, percent)} <small>vs yesterday</small></span><span>${signed(todayInvested, percent)} <small>vs invested</small></span></p></div>
     <div class="card"><small>Yearly return</small><b class="mid">${rate(total.xirr)} <small>XIRR</small></b>
-      <p class="pairs"><span>${signed(total.returnPct, percent)} <small>absolute return</small></span></p></div>
+      <p class="pairs"><span>${signed(total.returnPct, percent)} <small>absolute return</small></span>${total.dividends ? html`<span>${money(total.dividends)} <small>dividends, in XIRR</small></span>` : ""}</p></div>
   </div>`;
 }
 
@@ -135,12 +138,19 @@ function stocksView() {
   const all = state.broker === "*";
   const lots = state.ledger.lots.filter((l) => all || l.broker === state.broker);
   const total = summarise(lots, q);
+  const held = new Set(lots.map((l) => l.symbol));
+  const myDivs = stockDividends(state.ledger).filter((d) => (all ? true : d.broker ? d.broker === state.broker : held.has(d.symbol)));
+  if (myDivs.length) { total.dividends = sum(myDivs, (d) => d.amount); total.xirr = xirr([...lotFlows(lots, q), ...dividendFlows(myDivs)]); }
   const groups = Array.from(groupBy(lots, (l) => l.symbol), ([symbol, list]) => {
     const stops = list.map((l) => l.stopLoss).filter((x) => x > 0);
     return {
       symbol, list, quote: q[symbol], sector: classOf(symbol).sector, stop: stops.length ? Math.max(...stops) : null, stops,
       serial: list.map((l) => l.serial).filter((x) => serialKey(x) !== null).sort((a, b) => serialKey(a) - serialKey(b))[0] ?? null, ...summarise(list, q),
     };
+  }).map((g) => {
+    const own = myDivs.filter((d) => d.symbol === g.symbol);
+    if (own.length) { g.dividends = sum(own, (d) => d.amount); g.xirr = xirr([...lotFlows(g.list, q), ...dividendFlows(own)]); }
+    return g;
   });
   if (!groups.some((g) => g.symbol === state.pick)) state.pick = "";
   const move = (g) => (g.quote?.prevClose ? g.quote.price / g.quote.prevClose - 1 : null);
@@ -148,7 +158,7 @@ function stocksView() {
   const columns = [
     { h: "No.", asc: true, v: (g) => serialKey(g.serial), tip: "Serial number from your sheet" }, { h: "Stock", v: (g) => g.symbol }, { h: "Sector", v: (g) => g.sector }, { h: "Qty", v: (g) => g.qty }, { h: "Avg cost", v: (g) => g.invested / g.qty },
     { h: "Price", v: (g) => g.quote?.price ?? null }, { h: "Today's change (₹)", v: (g) => (g.quote?.prevClose ? g.day : null) }, { h: "Today's change (%)", v: move }, { h: "Value", v: (g) => g.value }, { h: "Gain", v: (g) => g.gain },
-    { h: "Return", v: (g) => g.returnPct }, { h: "XIRR", v: (g) => g.xirr }, { h: "Stop loss", v: (g) => g.stop, tip: "The highest stop loss among your lots. Hover a value to see how far the price is from it." },
+    { h: "Return", v: (g) => g.returnPct }, { h: "XIRR", v: (g) => g.xirr, tip: "Yearly return counting dates. Includes dividends you recorded." }, { h: "Stop loss", v: (g) => g.stop, tip: "The highest stop loss among your lots. Hover a value to see how far the price is from it." },
     { h: "52-week high", v: (g) => g.quote?.high52 ?? null, tip: "Highest price in the last 52 weeks. Hover a value to see how far the price is from it." }, { h: "Weight", v: (g) => g.value },
   ];
   const row = (g) => {
@@ -247,7 +257,7 @@ function brokersView() {
     invested: sum(stats, (b) => b.invested), value: sum(stats, (b) => b.value), gain: sum(stats, (b) => b.gain), booked: sum(stats, (b) => b.booked), day: sum(stats, (b) => b.day),
   };
   const real = sales.filter((s) => !s.excluded);
-  const allXirr = xirr([...state.ledger.lots.flatMap((l) => [{ date: l.buyDate, amount: -l.qty * l.price }, { date: today(), amount: l.qty * (q[l.symbol]?.price ?? l.price) }]), ...saleFlows(real)]);
+  const allXirr = xirr([...state.ledger.lots.flatMap((l) => [{ date: l.buyDate, amount: -l.qty * l.price }, { date: today(), amount: l.qty * (q[l.symbol]?.price ?? l.price) }]), ...saleFlows(real), ...dividendFlows(stockDividends(state.ledger).filter((d) => d.broker))]);
   const columns = [
     { h: "Broker", v: (b) => brokerLabel(b.name) }, { h: "Invested", v: (b) => b.invested }, { h: "Value", v: (b) => b.value }, { h: "Unrealised", v: (b) => b.gain },
     { h: "Return", v: (b) => b.returnPct }, { h: "XIRR (held)", v: (b) => b.xirr }, { h: "Booked", v: (b) => b.booked }, { h: "Booked XIRR", v: (b) => b.bookedXirr },
@@ -259,7 +269,7 @@ function brokersView() {
   const platforms = Array.from(groupBy(fundRows(), (r) => r.f.platform || ""), ([name, list]) => ({ name, n: list.length, invested: sum(list, (r) => r.st.invested), value: sum(list, (r) => r.st.value), day: sum(list, (r) => r.st.day) }));
   return html`
     ${moneyCards()}
-    <p class="note">“Held” covers shares you still own. “Booked” covers shares you sold (mutual fund redemptions are included once you add transactions). “Overall XIRR” combines both. Rates from holding periods under a year can look extreme.</p>
+    <p class="note">“Held” covers shares you still own. “Booked” covers shares you sold (mutual fund redemptions are included once you add transactions). “Overall XIRR” combines both and counts dividends you recorded for that broker. Rates from holding periods under a year can look extreme.</p>
     <div class="card"><h2>Stocks by broker</h2>${sortedTable({ id: "brokers", columns, items: stats, foot, start: { col: 8, dir: -1 },
       row: (b) => html`<tr><td>${brokerLabel(b.name)}<small>${b.lots} lots · ${b.trades} sold trades</small></td><td>${money(b.invested)}</td><td>${money(b.value)}</td><td>${signed(b.gain)}</td><td>${signed(b.returnPct, percent)}</td><td>${rate(b.xirr)}</td>
         <td>${signed(b.booked)}</td><td>${rate(b.bookedXirr)}</td><td>${signed(b.total)}</td><td>${rate(b.overallXirr)}</td><td>${signed(b.day)}</td></tr>` })}</div>
@@ -571,6 +581,7 @@ function taxPage(part) {
       ${t.carryLong ? html` A long-term loss of ${money(t.carryLong)} cannot be set against short-term gains, so it is carried forward for up to 8 years.` : ""}${t.carryShort ? html` A short-term loss of ${money(t.carryShort)} is left after set-off and carried forward.` : ""}
       Taxable: short term ${money(t.shortTaxable)} (tax ${money(t.shortTax)}), long term ${money(t.longTaxable)} after the ${money(t.exemption)} exemption (tax ${money(t.longTax)}). With 4% cess ${money(t.cess)}, <b>total tax ${money(t.tax)}</b>.</p>`) : ""}
     </div>
+    ${part === "funds" ? "" : dividendTaxCard()}
     ${part !== "all" ? "" : html`<div class="card"><h2>How this is estimated</h2><p>Equity: short term (12 months or less) at 20%; long term at 12.5% above ${money(LTCG_EXEMPTION)} a year. 4% cess is added. Tax is worked out on the short-term part and the long-term part, then added together.</p>
     <p>Losses are set off within the same year: a short-term loss can be set against short-term and long-term gains, but a long-term loss only against long-term gains. What cannot be set off is carried forward (up to 8 years) and is not used here.</p>
     <p>Other assets (gold or overseas ETFs and funds): long term at 12.5%, short term at your slab rate of ${state.ledger.settings.slabRate}%. Debt funds bought after March 2023 are always taxed at your slab rate. ${button("Change slab rate", "slab")}</p>
@@ -632,22 +643,25 @@ function helpView() {
     ${step("Change how the Stocks summary looks", ["On Stocks, My stocks, use the small “Look” box at the top right.", "Choose Summary, One line or Tiles. Your choice is remembered on that device."])}
     ${step("Record a share you sold", ["Open My stocks, choose the stock in the “Work on” list and press “Sell”.", "Choose the broker, quantity, sell price and date.", "The oldest purchases are sold first and move to the Sold tab with profit, XIRR and tax."])}
     ${step("Add your mutual fund history", ["Request a detailed statement (see the guide you were sent) and save it.", "Under Mutual Funds, on My MF, press “Import transactions”, then “Download template” if you want to type them yourself.", "Choose the finished file. The page shows what it understood; press Add to save.", "Every fund with transactions then shows exact units, XIRR and tax."])}
+    ${step("Record a dividend", ["Open Stocks, then the Dividends tab, and press “+ Add dividend”.", "Type the stock symbol or fund name and choose it from the list. Enter the date and the amount that reached your account.", "Stock dividends are then counted in the XIRR of My stocks and the Platform summary, and dividend income appears on the Tax tab."])}
+    ${step("Use the trading journal", ["When you buy, fill the optional Setup and Confidence boxes, with your stop loss, target and the reason. When you sell, choose the reason for selling and write a lesson.", "Open Stocks, then Journal, and press “Journal” on any row to add or change these later, including for older sold trades. Mistakes are typed with commas between them.", "The Journal page shows win rate, average gain and loss, R (gain compared with planned risk), results by strategy and setup, your mistakes and your best and worst months."])}
+    ${step("Print a yearly or monthly report", ["Open Total investments, then Report.", "Choose the financial year and, if you like, one month.", "Press “Print or save as PDF”. To keep a file, choose “Save as PDF” as the printer."])}
     ${step("If something looks wrong", ["Wrong figures after a refresh: press Refresh again in a minute.", "“No price yet”: check the stock symbol is the NSE symbol.", "Forgot the password: it cannot be recovered. Start again from your sheet.", "Lost your phone: delete the token at github.com, Settings, Developer settings."])}
   </div>`;
 }
 
 // The top menu: a heading and the tabs under it. Each tab id is a key of `views`.
 export const menu = [
-  { name: "Stocks", tabs: [["Stocks", "My stocks"], ["StockChart", "Chart"], ["Strength", "Strength"], ["Sectors", "Sectors"], ["Ledger", "Ledger"], ["Platforms", "Platform summary"], ["Sold", "Sold"]] },
+  { name: "Stocks", tabs: [["Stocks", "My stocks"], ["StockChart", "Chart"], ["Strength", "Strength"], ["Sectors", "Sectors"], ["Ledger", "Ledger"], ["Platforms", "Platform summary"], ["Sold", "Sold"], ["Dividends", "Dividends"], ["Journal", "Journal"]] },
   { name: "Mutual Funds", tabs: [["Funds", "My MF"], ["Sips", "Active SIPs"], ["FundSummary", "Summary"]] },
   { name: "Additional investments", tabs: [["Additional", "Additional investments"]] },
-  { name: "Total investments", tabs: [["Total", "Total investments"]] },
+  { name: "Total investments", tabs: [["Total", "Total investments"], ["Report", "Report"]] },
   { name: "Goals", tabs: [["Goals", "Goals"]] },
   { name: "Tax", tabs: [["TaxTotal", "Total"], ["TaxStocks", "Stocks"], ["TaxFunds", "Mutual funds"]] },
 ];
 export const views = {
   Stocks: stocksView, StockChart: stockChartView, Strength: strengthView, Sectors: sectorsView, Ledger: ledgerView, Platforms: brokersView, Sold: soldView,
-  Funds: fundsView, Sips: sipsView, FundSummary: fundSummaryView, Additional: additionalView, Total: overview, Goals: goalsView,
+  Funds: fundsView, Sips: sipsView, FundSummary: fundSummaryView, Additional: additionalView, Total: overview, Goals: goalsView, Dividends: dividendsView, Journal: journalView, Report: reportView,
   TaxTotal: taxTotal, TaxStocks: taxStocks, TaxFunds: taxFunds, Help: helpView,
 };
 export { brokerNames };
