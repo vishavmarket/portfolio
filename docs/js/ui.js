@@ -169,10 +169,11 @@ export function lineChart(title, points, note = "") {
   const gain = last.value - last.invested;
   return html`<div class="card chart-card"><h2>${title}</h2>
     <p class="row"><span class="key key-invested">Invested ${money(last.invested)}</span><span class="key key-value">Value ${money(last.value)}</span><span>${gain >= 0 ? "Gain" : "Loss"} ${money(Math.abs(gain))}</span></p>
-    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${title}: invested against value">
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${title}: invested against value" data-chart="${W}|${L}|${R}|${T}|${H - B}|${top}" data-points="${points.map((p) => `${p.date},${Math.round(p.invested)},${Math.round(p.value)}`).join(";")}">
       ${grid.map((g) => raw(`<line class="grid" x1="${L}" x2="${W - R}" y1="${y(g).toFixed(1)}" y2="${y(g).toFixed(1)}"/><text class="axis" x="${L - 6}" y="${(y(g) + 4).toFixed(1)}" text-anchor="end">${compact(g)}</text>`))}
       ${labels.map((d) => raw(`<text class="axis" x="${x(d.toISOString().slice(0, 10)).toFixed(1)}" y="${H - 8}" text-anchor="middle">${d.toLocaleString("en-GB", { month: "short", year: "2-digit", timeZone: "UTC" })}</text>`))}
       <path class="line line-invested" d="${path("invested")}"/><path class="line line-value" d="${path("value")}"/>
-      ${points.filter((_, i) => i % Math.ceil(points.length / 90) === 0 || i === points.length - 1).map((p) => raw(`<circle class="hit" cx="${x(p.date).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="6"><title>${p.date}: invested ${money(p.invested)}, value ${money(p.value)}</title></circle>`))}
+      <g class="probe" data-probe hidden><line class="probe-line" y1="${T}" y2="${H - B}"/><circle class="probe-dot dot-invested" r="4"/><circle class="probe-dot dot-value" r="4"/>
+        <g class="probe-tip"><rect width="132" height="48" rx="5"/><text class="tip-date" x="8" y="14"></text><text class="tip-invested" x="8" y="28"></text><text class="tip-value" x="8" y="42"></text></g></g>
     </svg>${note ? html`<p class="note">${note}</p>` : ""}</div>`;
 }

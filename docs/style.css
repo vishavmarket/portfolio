@@ -76,8 +76,6 @@ nav button.help.on { border-bottom-color: var(--line); font-weight: 400; opacity
 .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .line-invested { stroke: var(--muted); stroke-dasharray: 5 4; }
 .line-value { stroke: var(--accent); }
-.hit { fill: transparent; stroke: none; }
-.hit:hover { fill: var(--accent); }
 .key { font-weight: 600; }
 .key::before { content: ""; display: inline-block; width: 14px; height: 0; border-top: 3px solid; margin-right: 6px; vertical-align: middle; }
 .key-invested { color: var(--muted); }
@@ -161,3 +159,23 @@ tr.picked td { background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
 /* Search boxes above tables */
 .search { display: inline-flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .search input { width: min(320px, 100%); padding: .45rem .7rem; border: 1px solid var(--line, #cfd6dd); border-radius: 8px; font: inherit; background: var(--card, #fff); color: inherit; }
+
+/* Chart hover: vertical line with both amounts */
+.chart-card svg { touch-action: pan-y; }
+.probe[hidden] { display: none; }
+.probe-line { stroke: var(--muted); stroke-width: 1; }
+.probe-dot { stroke: var(--card); stroke-width: 2; }
+.dot-invested { fill: var(--muted); }
+.dot-value { fill: var(--accent); }
+.probe-tip rect { fill: var(--card); stroke: var(--line); }
+.probe-tip text { fill: var(--text); font-size: 9.5px; }
+.probe-tip .tip-date { font-weight: 600; }
+.probe-tip .tip-value { fill: var(--accent); font-weight: 600; }
+
+/* Printing the report */
+@media print {
+  header, nav, .banner, .toast, button:not(.sorter), select, .search, input { display: none !important; }
+  body { background: #fff; }
+  .card { break-inside: avoid; box-shadow: none; }
+  .scroll { max-height: none !important; overflow: visible !important; }
+}

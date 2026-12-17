@@ -5,7 +5,7 @@ const remembered = (key, fallback) => { try { return localStorage.getItem(key) |
 
 export const state = {
   password: "", ledger: null, sha: null, prices: {}, classes: {}, history: {}, strength: {},
-  tab: "Stocks", pick: "", stockSearch: "", fundSearch: "", sipSearch: "", soldSearch: "", lastTab: {}, headerStyle: remembered("portfolio-header", "summary"), ledgerPlatform: "*", sipPlatform: "*", open: new Set(), broker: "*", soldBroker: "*", fundPlatform: "*", fyBroker: "*", chartRange: "all", curve: {}, year: "", brokerYear: "", tier: "sector", period: "today",
+  tab: "Stocks", pick: "", stockSearch: "", fundSearch: "", sipSearch: "", soldSearch: "", dividendSearch: "", journalSearch: "", journalYear: "", reportYear: "", reportMonth: "", lastTab: {}, headerStyle: remembered("portfolio-header", "summary"), ledgerPlatform: "*", sipPlatform: "*", open: new Set(), broker: "*", soldBroker: "*", fundPlatform: "*", fyBroker: "*", chartRange: "all", curve: {}, year: "", brokerYear: "", tier: "sector", period: "today",
   unsaved: false, busy: false,
 };
 

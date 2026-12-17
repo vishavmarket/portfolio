@@ -151,6 +151,7 @@ export function migrate(ledger) {
   ledger.flows ||= [];
   ledger.goals ||= [];
   ledger.other ||= [];
+  ledger.dividends ||= [];
   ledger.settings ||= { slabRate: 30 };
   for (const [key, value] of Object.entries({ expectedReturn: 12, inflation: 7, monthlyExpense: null, sipTarget: null })) ledger.settings[key] ??= value;
   const spelling = new Map(ledger.lots.map((l) => [l.broker.toLowerCase(), l.broker]));

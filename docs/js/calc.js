@@ -83,7 +83,7 @@ export function groupBy(list, key) {
 export const salePnl = (sale) => (sale.excluded ? 0 : (sale.sellPrice - sale.buyPrice) * sale.qty);
 
 // Sell oldest lots first within one broker (demat account).
-export function sellShares(ledger, { symbol, broker, qty, price, date, charges = 0, reason = "" }) {
+export function sellShares(ledger, { symbol, broker, qty, price, date, charges = 0, reason = "", exitReason = "", lesson = "" }) {
   const lots = ledger.lots
     .filter((l) => l.symbol === symbol && l.broker === broker && l.buyDate <= date)
     .sort((a, b) => a.buyDate.localeCompare(b.buyDate));
@@ -92,14 +92,17 @@ export function sellShares(ledger, { symbol, broker, qty, price, date, charges =
   const net = price - charges / qty;
   let left = qty;
   const created = [];
+  let serial = nextSerial(ledger.sales);   // sold trades continue the numbering of the sold list
   for (const lot of lots) {
     if (left <= 1e-9) break;
     const take = Math.min(left, lot.qty);
     const buyCharges = round((lot.charges || 0) * (take / lot.qty), 4);
     created.push({
-      id: newId(), symbol, name: lot.name || symbol, qty: take, buyPrice: lot.price, sellPrice: net, buyCharges, sellCharges: round(charges * (take / qty), 4), serial: lot.serial ?? null,
+      id: newId(), symbol, name: lot.name || symbol, qty: take, buyPrice: lot.price, sellPrice: net, buyCharges, sellCharges: round(charges * (take / qty), 4), serial: serial++,
       buyDate: lot.buyDate, sellDate: date, broker, strategy: reason || lot.strategy, excluded: false, note: "",
       taxClass: taxClassFor(symbol),
+      // what the trade looked like when it was planned, for the journal
+      stopLoss: lot.stopLoss ?? null, target: lot.target ?? null, why: lot.notes || "", setup: lot.setup || "", confidence: lot.confidence ?? null, link: lot.link || "", exitReason, lesson, mistakes: [],
     });
     lot.charges = round((lot.charges || 0) - buyCharges, 4);
     lot.qty = round(lot.qty - take, 4);
@@ -130,7 +133,7 @@ export function bonusShares(ledger, symbol, bonus, perHeld, date) {
     if (qty > 0) {
       ledger.lots.push({
         id: newId(), symbol, name: lots[0].name, qty, price: 0, buyDate: date, broker,
-        remarks: "Bonus shares", tracked: false, strategy: "", stopLoss: null,
+        remarks: "Bonus shares", tracked: false, strategy: "", stopLoss: null, serial: nextSerial(ledger.lots),
       });
     }
   }
@@ -283,11 +286,12 @@ export function brokerStats(ledger, quotes, allSold) {
     const sold = sales.filter((s) => s.broker === name && !s.excluded);
     const held = summarise(lots, quotes);
     const booked = sum(sold, salePnl);
+    const dividends = (ledger.dividends || []).filter((d) => d.kind !== "fund" && d.broker === name);
     return {
       name, lots: lots.length, trades: sold.length, ...held,
       booked, bookedCost: sum(sold, (s) => s.buyPrice * s.qty), bookedXirr: xirr(saleFlows(sold)),
       total: held.gain + booked,
-      overallXirr: xirr([...lotFlows(lots, quotes), ...saleFlows(sold)]),
+      dividends: sum(dividends, (d) => d.amount), overallXirr: xirr([...lotFlows(lots, quotes), ...saleFlows(sold), ...dividends.map((d) => ({ date: d.date, amount: d.amount }))]),
     };
   });
 }
@@ -399,6 +403,13 @@ export function profitByYear(sales, keyOf = () => "All") {
     return { key, byYear, st: sum(Object.values(byYear), (y) => y.st), lt: sum(Object.values(byYear), (y) => y.lt) };
   });
   return { years, rows };
+}
+
+// The next serial number: one more than the largest whole number already used in the list.
+export function nextSerial(list) {
+  let top = 0;
+  for (const item of list) { const k = serialKey(item.serial); if (k !== null && Math.floor(k) > top) top = Math.floor(k); }
+  return top + 1;
 }
 
 // A number to sort serial numbers by: 7 comes before 7a, which comes before 8.
